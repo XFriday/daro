@@ -8602,6 +8602,10 @@ struct DaroApp {
     /// 起不了后台任务，所以先排在这里，帧尾和 catalog 一起投到后台线程
     /// （见 [Self::pump_table_ops]）。
     table_ops: Vec<TableOpJob>,
+    /// 右键「删除记录」/ − 按钮确认后的删行+应用（issue #29）：确认框回调只
+    /// 拿得到 `&mut DaroApp`，带 cx 的删除与写回排到帧尾再做
+    /// （见 [DaroApp::pump_pending_row_deletes]）。
+    pending_row_deletes: usize,
     /// 库 / 模式节点右键菜单里确认过的删库、删模式任务：确认框回调只拿得到
     /// `&mut DaroApp`，起不了后台任务，先排在这里，帧尾和表操作一起投后台
     /// （见 [DaroApp::pump_drop_jobs]）。
@@ -8665,6 +8669,8 @@ struct DaroApp {
     /// 自己拖；Linux 的 `window_control_area` 也是空操作。按下先记一笔，第一次
     /// 移动再交给 `start_window_move`。
     title_drag: bool,
+    /// 红绿灯位置是否已在窗口激活后重设过（issue #25，mac 专属，其余平台恒真）。
+    tl_aligned: bool,
     /// 界面字体族名（选项 → 常规 → 界面字体），只作用于 `Theme::font_family`。
     ui_font: String,
     /// 菜单条的窗口坐标包围盒（prepaint 时刷新）：区分「按在菜单条上换菜单」
@@ -9022,6 +9028,7 @@ impl DaroApp {
             ctx_blank: None,
             ctx_row_hit: false,
             table_ops: Vec::new(),
+            pending_row_deletes: 0,
             drop_jobs: Vec::new(),
             table_clip: None,
             table_copies: Vec::new(),
@@ -9050,6 +9057,7 @@ impl DaroApp {
             menus_open: false,
             show_menus,
             title_drag: false,
+            tl_aligned: !cfg!(target_os = "macos"),
             ui_font,
             menu_bar_bounds: Rc::new(Cell::new(Bounds::default())),
             #[cfg(target_os = "macos")]
@@ -29282,6 +29290,39 @@ fn ds_cols_of(app: &DaroApp, did: u64) -> Vec<DesignCol> {
         cx.notify();
     }
 
+    /// issue #29：右键「删除记录」/ − 按钮 = 弹窗确认，确认后直接删除并写回，
+    /// 不再要求点底部 ✓。删除仍进撤销栈，删错可 Ctrl+Z 找回工作集。
+    fn grid_delete_row_confirm(&mut self, cx: &mut Context<Self>) {
+        if self.active_tab == 0 {
+            return;
+        }
+        if self
+            .opened
+            .get(self.active_tab - 1)
+            .is_some_and(|t| self.tab_read_only(t))
+        {
+            return;
+        }
+        let dark = self.dark;
+        open_confirm(
+            cx.entity(),
+            dark,
+            "删除记录",
+            "确认删除当前行？删除后将立即写回数据库".to_string(),
+            |app| app.pending_row_deletes += 1,
+            cx,
+        );
+    }
+
+    /// 帧尾执行确认过的删行：删除 + 应用连着做（确认回调侧拿不到 cx）。
+    fn pump_pending_row_deletes(&mut self, cx: &mut Context<Self>) {
+        let n = std::mem::take(&mut self.pending_row_deletes);
+        for _ in 0..n {
+            self.grid_delete_row(cx);
+            self.grid_apply(cx);
+        }
+    }
+
     /// 右键菜单的定格状态（非数据页 / 无列时没有菜单可给）。
     fn grid_menu_snapshot(&self) -> Option<GridMenuSnapshot> {
         let t = self.active_data_tab()?;
@@ -33769,6 +33810,11 @@ impl Render for DaroApp {
         let t0 = if perf_log() { Some(Instant::now()) } else { None };
         // 后台回执靠这个句柄落地（测试 / 失焦时 active_window 可能为空）
         self.win = Some(window.window_handle());
+        // 建窗时设过的红绿灯位置会被 AppKit 首次上屏的重排顶回去，激活后补设一次。
+        if !self.tl_aligned && window.is_window_active() {
+            self.tl_aligned = true;
+            ui::reapply_traffic_lights(window, TITLE_H);
+        }
         self.sync_design_index_name_edits(window, cx);
         self.viewport_h = window.viewport_size().height.as_f32();
         self.viewport_w = window.viewport_size().width.as_f32();
@@ -33806,6 +33852,10 @@ impl Render for DaroApp {
         // 右键菜单里确认过的表操作也在这一帧尾投出去（同一个时机、同一套回执）
         cx.defer_in(window, |this, window, cx| {
             this.pump_table_ops(window, cx)
+        });
+        // issue #29：确认过的删行在帧尾直接删除并写回，不再等底部 ✓
+        cx.defer_in(window, |this, _window, cx| {
+            this.pump_pending_row_deletes(cx)
         });
         // 删库 / 删模式确认后的任务同样帧尾投递（确认回调侧拿不到 cx）
         cx.defer_in(window, |this, _window, cx| {
@@ -34104,12 +34154,14 @@ impl DaroApp {
                     .pl(px(12.))
                     .window_control_area(WindowControlArea::Drag)
                     // 窗口失活时 gpui 的命中缓存还停在失焦前，第一次按下会被
-                    // 当成客户区点击、系统不启动移动循环；补发一次非客户区按下。
+                    // 当成客户区点击、系统不启动移动循环；直接发 SC_DRAGMOVE
+                    // 进拖动（不能再补发 WM_NCLBUTTONDOWN：它会进元素树并被
+                    // 计入 gpui 的双击计数，双击就变成两次 toggle，issue #28）。
                     .on_mouse_down(MouseButton::Left, |event, window, cx| {
                         // issue #28：双击标题栏空白 = 最大化 / 还原切换。
-                        // gpui 把 WM_NCLBUTTONDBLCLK（含命中缓存失活时补发的那次）
-                        // 一并派发进元素树，这里拦下并自己切换，否则系统的默认
-                        // 处理只会走到 zoom 的「最大化」一侧。
+                        // gpui 把 WM_NCLBUTTONDBLCLK 也当事件派发进元素树，这里
+                        // 拦下并自己切换，否则系统的默认处理只会走到 zoom 的
+                        // 「最大化」一侧。
                         if event.click_count >= 2 {
                             window_drag::toggle_zoom(window);
                             cx.stop_propagation();
@@ -38333,7 +38385,7 @@ impl DaroApp {
                 )
                 .child(
                     edit_btn("del", ZedIcon::Dash, rows > 0 && !read_only)
-                        .on_click(cx.listener(|this, _, _, cx| this.grid_delete_row(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.grid_delete_row_confirm(cx))),
                 )
                 .child(
                     edit_btn("ok", ZedIcon::Check, dirty && !read_only)
@@ -45878,7 +45930,9 @@ impl DaroApp {
                         .child(self.breadcrumb_items(fg)),
                 )
             })
-            .when(designer.is_none() && has_sql, |s| {
+            .when(designer.is_none() && has_sql, {
+                let sql_text = sql.clone();
+                move |s| {
                 s.child(
                     h_flex()
                         .flex_1()
@@ -45899,6 +45953,29 @@ impl DaroApp {
                                 .text_color(fg)
                                 .child(sql),
                         )
+                        // issue #26 反馈：SQL 大半被裁掉，光显示没有意义——补一个
+                        // 复制按钮，点一下拿完整取数语句（参考 Navicat 底栏同款）。
+                        .child(
+                            div()
+                                .id("status-sql-copy")
+                                .test_support()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .px(px(6.))
+                                .cursor_pointer()
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("复制 SQL")
+                                        .build(window, cx)
+                                })
+                                .hover(|s| s.text_color(fg))
+                                .child(art::icon(art::Glyph::Zed(ZedIcon::Copy), 13., muted))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        sql_text.clone(),
+                                    ));
+                                }),
+                        )
                         .child(div().w(px(1.)).h_full().bg(border))
                         .child(
                             div()
@@ -45911,6 +45988,7 @@ impl DaroApp {
                                 .child(recinfo),
                         ),
                 )
+                }
             })
             .child(
                 h_flex()
@@ -47865,7 +47943,7 @@ fn grid_context_menu(
             app.grid_insert_row(cx)
         }))
         .item(grid_action_item(&me, "删除记录", has_rows && !read_only, |app, cx| {
-            app.grid_delete_row(cx)
+            app.grid_delete_row_confirm(cx)
         }))
         .separator()
         .item(grid_action_item(&me, "复制", has_rows, |app, cx| {
@@ -55976,6 +56054,13 @@ mod designer_tests {
             assert!(
                 rec.origin.x >= sql.origin.x + sql.size.width,
                 "记录数在 SQL 右侧：sql={sql:?} rec={rec:?}"
+            );
+            // issue #26 反馈追加：SQL 段右侧要有复制按钮（截断后全文靠它取）
+            let copy = window.find("status-sql-copy").bounds();
+            assert!(
+                copy.origin.x >= sql.origin.x + sql.size.width - copy.size.width
+                    && copy.origin.x <= rec.origin.x,
+                "复制按钮应在 SQL 与记录数之间：sql={sql:?} copy={copy:?} rec={rec:?}"
             );
         })
         .unwrap();
