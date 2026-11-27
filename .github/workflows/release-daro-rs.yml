@@ -1,4 +1,21 @@
-name: release daro-rs
+name: release daro-rs (Windows)
+
+# 打包只在 GitHub Actions 上做，本地不再跑 packaging/build-installer.sh。
+#
+# 触发方式：
+#   1) 推 tag —— 自动打 Windows 安装包 + 绿色版 → 建/更新 Release → 同步 Gitee 发行版：
+#        git tag daro-rs-v1.0.17 && git push origin daro-rs-v1.0.17
+#      tag 版本必须与 daro-rs/Cargo.toml 里的 version 一致，否则直接失败。
+#   2) Actions 页手动 Run workflow —— 默认只出构建产物（artifact），不发版；
+#      把 publish 勾上才发版，tag 按 Cargo.toml 版本自动创建并推送。
+#
+# Release 附件：
+#   daro-rs-setup-<版本>-x64.exe             安装包（应用内自动更新认这个名字）
+#   daro-rs-<版本>-windows-x64-portable.zip  绿色版
+#   SHA256SUMS.txt                           校验和
+#   release-notes.md                         发布说明（Gitee 发行版复用同一份正文）
+#
+# 目前只出 Windows x64；macOS / Linux 的构建与打包已从本工作流移除。
 
 on:
   push:
@@ -6,24 +23,16 @@ on:
       - 'daro-rs-v*'
   workflow_dispatch:
     inputs:
-      target:
-        description: '只构建指定平台（验修复时可只跑 macOS，省时间）'
+      publish:
+        description: '构建完成后发 Release（tag 按 Cargo.toml 版本自动创建）'
         required: true
-        type: choice
-        default: all
-        options:
-          - all
-          - macos
-          - macos-arm64
-          - macos-x64
-      source:
-        description: 'source = 构建后在 macOS 上直跑验证（不发版）；release = 只构建'
+        type: boolean
+        default: false
+      skip_tests:
+        description: '跳过测试，只想要一个能装的包'
         required: true
-        type: choice
-        default: source
-        options:
-          - release
-          - source
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -34,30 +43,33 @@ concurrency:
 
 jobs:
   build:
-    name: build (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      # tag 推送时 inputs.target 为空 → 跑全部四个平台；
-      # 手动触发时按 target 只起需要的 runner（验修复时只跑 macOS 省时间）。
-      matrix:
-        include: >-
-          ${{ fromJSON(
-             (inputs.target || 'all') == 'macos-arm64' && '[{"os":"macos-latest","name":"macos-arm64"}]'
-          || (inputs.target || 'all') == 'macos-x64' && '[{"os":"macos-15-intel","name":"macos-x64"}]'
-          || (inputs.target || 'all') == 'macos' && '[{"os":"macos-latest","name":"macos-arm64"},{"os":"macos-15-intel","name":"macos-x64"}]'
-          || '[{"os":"windows-latest","name":"windows-x64"},{"os":"macos-15-intel","name":"macos-x64"},{"os":"macos-latest","name":"macos-arm64"},{"os":"ubuntu-22.04","name":"linux-x64"}]' ) }}
-    runs-on: ${{ matrix.os }}
+    name: build (windows-x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: daro-rs
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      publish: ${{ steps.meta.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: 校验 tag 与 Cargo.toml 版本一致
+      # 版本号只有 Cargo.toml 一个来源：tag 只是触发器，对不上就报错，
+      # 免得打出「tag 是 1.0.18、exe 里是 1.0.17」这种包。
+      - name: 校验版本并决定是否发版
+        id: meta
         shell: bash
         run: |
           set -euo pipefail
-          have="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          if [[ -z "$version" ]]; then
+            echo "::error::Cargo.toml 里读不到 version"
+            exit 1
+          fi
+
+          publish="false"
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             tag="$GITHUB_REF_NAME"
             if [[ "$tag" != daro-rs-v* ]]; then
@@ -65,36 +77,73 @@ jobs:
               exit 1
             fi
             want="${tag#daro-rs-v}"
-            if [[ "$want" != "$have" ]]; then
-              echo "::error::tag 版本 $want 与 Cargo.toml 版本 $have 不一致"
+            if [[ "$want" != "$version" ]]; then
+              echo "::error::tag 版本 $want 与 Cargo.toml 版本 $version 不一致"
               exit 1
+            fi
+            publish="true"
+          else
+            tag="daro-rs-v${version}"
+            if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.publish }}" == "true" ]]; then
+              publish="true"
             fi
           fi
 
-      - name: 安装 Linux 构建依赖
-        if: runner.os == 'Linux'
-        working-directory: .
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
-            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libvulkan-dev libegl1-mesa-dev libfontconfig1-dev libfreetype-dev \
-            libasound2-dev libssl-dev libzstd-dev
+          echo "版本：${version}   tag：${tag}   发版：${publish}"
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "publish=${publish}"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: daro-rs
-          key: ${{ matrix.name }}
+          key: windows-x64
 
-      # source 手动验证模式的目的是「构建 → 打包 → 直跑」，跳过测试省时间；
-      # 正式发版（tag 推送）和手动 release 模式照常全量测。
-      - name: 测试（Windows 全量）
-        if: ${{ runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.source == 'source') }}
+      # windows-latest 镜像自带 Inno Setup 6，但版本和安装位置会随镜像变化，
+      # 所以先自己找一遍；找不到再用 Chocolatey 装，别让镜像改动把发版卡住。
+      # 找到的路径写进 GITHUB_ENV，packaging/build-installer.sh 会优先读 ISCC。
+      - name: 准备 Inno Setup
+        shell: bash
+        run: |
+          set -uo pipefail
+          candidates=(
+            "/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+            "/c/Program Files/Inno Setup 6/ISCC.exe"
+            "/c/Program Files (x86)/Inno Setup 7/ISCC.exe"
+            "/c/Program Files/Inno Setup 7/ISCC.exe"
+          )
+          find_iscc() {
+            local c
+            for c in "${candidates[@]}"; do
+              [[ -f "$c" ]] && { echo "$c"; return 0; }
+            done
+            if command -v iscc >/dev/null 2>&1; then
+              command -v iscc
+              return 0
+            fi
+            return 1
+          }
+
+          iscc="$(find_iscc || true)"
+          if [[ -z "$iscc" ]]; then
+            echo "镜像里没有 Inno Setup，用 Chocolatey 安装"
+            choco install innosetup -y --no-progress
+            iscc="$(find_iscc || true)"
+          fi
+          if [[ -z "$iscc" ]]; then
+            echo "::error::找不到 Inno Setup 的 ISCC.exe，安装包无法编译"
+            exit 1
+          fi
+          echo "使用 ISCC：$iscc"
+          echo "ISCC=${iscc}" >> "$GITHUB_ENV"
+
+      # 输出太长会被截断，只看失败时真正有用的那段。
+      - name: 测试（主程序）
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_tests) }}
         shell: bash
         env:
           RUST_BACKTRACE: '1'
@@ -108,8 +157,8 @@ jobs:
             exit 1
           fi
 
-      - name: 测试（MCP 集成，各平台）
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.source == 'source') }}
+      - name: 测试（MCP 集成）
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_tests) }}
         shell: bash
         env:
           RUST_BACKTRACE: '1'
@@ -127,113 +176,42 @@ jobs:
         shell: bash
         run: cargo build --release --locked --bin daro-rs --bin daro-mcpd
 
+      # 绿色版：两个 exe 加一个 daro-rs.portable 标记，配置就落在 exe 同目录。
       - name: 打包（Windows 绿色版）
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#daro-rs-v}"
-          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
-            version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
-          fi
+          version="${{ steps.meta.outputs.version }}"
           name="daro-rs-${version}-windows-x64-portable"
           mkdir -p "dist/${name}"
           cp target/release/daro-rs.exe target/release/daro-mcpd.exe "dist/${name}/"
           : > "dist/${name}/daro-rs.portable"
           (cd dist && 7z a -tzip "${name}.zip" "${name}/" > /dev/null)
           rm -rf "dist/${name}"
+          ls -l "dist/${name}.zip"
 
-      - name: 打安装包（Windows，自动更新靠它，资产名须为 daro-rs-setup-<版本>-x64.exe）
-        if: runner.os == 'Windows'
+      # 自动更新靠这个安装包，资产名必须是 daro-rs-setup-<版本>-x64.exe（见 src/update.rs）。
+      - name: 打安装包（Windows，Inno Setup）
         shell: bash
         run: bash packaging/build-installer.sh --skip-build
 
-      - name: 打包（macOS .app）
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          log="${RUNNER_TEMP:-/tmp}/macos-bundle.log"
-          if bash packaging/macos/bundle-app.sh --skip-build >"$log" 2>&1; then
-            tail -n 15 "$log"
-          else
-            tail -n 40 "$log"
-            grep -v '^[[:space:]]*$' "$log" | tail -n 8 | while IFS= read -r line; do
-              line="${line//'%'/'%25'}"
-              echo "::error file=daro-rs/packaging/macos/bundle-app.sh::${line}"
-            done
-            exit 1
-          fi
-
-      # 只在手动 source 模式的 macOS 分支跑：解开刚打好的 zip，绕过
-      # LaunchServices/Gatekeeper 直接拉起二进制，抓 stdout/stderr。
-      # 这是「程序本身在 mac 上能不能跑」的硬指标，与签名无关。
-      - name: 直跑验证（macOS / source 模式）
-        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch' && inputs.source == 'source'
-        shell: bash
-        run: |
-          set -uo pipefail
-          zip="$(find dist -maxdepth 1 -name 'daro-rs-*-macos-*.zip' | head -1)"
-          if [[ -z "$zip" ]]; then
-            echo "::error::找不到 macOS 产物 zip，无法直跑验证"
-            exit 1
-          fi
-          tmp="$(mktemp -d)"
-          unzip -q "$zip" -d "$tmp"
-          app="$(find "$tmp" -type d -name 'daro-rs.app' | head -1)"
-          bin="$app/Contents/MacOS/daro-rs"
-          echo "直跑：$bin"
-
-          "$bin" >"$tmp/stdout.log" 2>"$tmp/stderr.log" &
-          pid=$!
-          sleep 12
-          alive="no"
-          if kill -0 "$pid" 2>/dev/null; then
-            alive="yes"
-          fi
-
-          echo "--- stdout ---"; cat "$tmp/stdout.log" 2>/dev/null || true
-          echo "--- stderr ---"; cat "$tmp/stderr.log" 2>/dev/null || true
-          echo "--- 12 秒后进程存活：$alive ---"
-
-          kill "$pid" 2>/dev/null || true
-          wait "$pid" 2>/dev/null || true
-          rm -rf "$tmp"
-
-          if [[ "$alive" == "yes" ]]; then
-            echo "✅ 二进制能在 macOS 上保持运行，主线程修复生效"
-          else
-            echo "::error::macOS 二进制直跑未存活，见上方 stdout/stderr"
-            exit 1
-          fi
-
-      - name: 打包（Linux tar.gz）
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#daro-rs-v}"
-          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
-            version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
-          fi
-          name="daro-rs-${version}-linux-x64"
-          mkdir -p "dist/${name}"
-          cp target/release/daro-rs target/release/daro-mcpd "dist/${name}/"
-          (cd dist && tar -czf "${name}.tar.gz" "${name}")
-          rm -rf "dist/${name}"
-
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
+          name: windows-x64
           path: |
             daro-rs/dist/*
             daro-rs/packaging/dist/*.exe
           if-no-files-found: error
+          retention-days: 14
 
   publish:
     name: publish release
     needs: build
-    if: github.ref_type == 'tag'
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
     steps:
       # 发布说明按提交生成，要拿完整历史和全部 tag 才能算出上一个发布
       - uses: actions/checkout@v4
@@ -243,27 +221,25 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          name: windows-x64
           path: artifacts
-          merge-multiple: true
 
       - name: 汇总校验和
         shell: bash
         run: |
           set -euo pipefail
-          # 各作业的 artifact 里目录层级不一样（Windows 作业因为同时传了安装包，
-          # 会保留 packaging/dist/ 这一层），所以按文件平铺，不能 cp artifacts/*。
+          # artifact 里带 daro-rs/dist/、daro-rs/packaging/dist/ 两层目录，按文件平铺。
           mkdir -p dist
           find artifacts -type f -exec cp {} dist/ \;
           ls -l dist
           (cd dist && sha256sum * > SHA256SUMS.txt)
 
-      - name: 生成分类发布说明
+      - name: 生成发布说明
         shell: bash
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
           # 上一个发布按祖先关系找，不按日期：工作区里可能有别的分支打的 tag。
-          # 终点用 HEAD（checkout 已在 tag 上），不依赖本地是否建了同名 tag 引用。
+          # 终点用 HEAD（checkout 已在待发布提交上），不依赖本地是否建了同名 tag 引用。
           prev="$(git describe --tags --abbrev=0 --match 'daro-rs-v*' 'HEAD^' 2>/dev/null || true)"
           if [[ -n "$prev" ]]; then
             range="${prev}..HEAD"
@@ -302,20 +278,41 @@ jobs:
                 echo
               fi
             done
-            echo "### macOS 打开说明"
+            echo "### 下载说明（Windows x64）"
             echo
-            echo "- 当前安装包为 ad-hoc 签名，首次打开会被 Gatekeeper 拦下。双击后点「完成」，到「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」并输入密码，再双击启动。"
-            echo "- 或打开终端执行 \`xattr -dr com.apple.quarantine <daro-rs.app 路径>\` 后启动；个别新版 macOS 上可能无效。"
-            echo "- 彻底免除以上步骤需要 Developer ID 签名 + 公证。详见发布包内「打开说明.txt」。"
+            echo "- 安装包：\`daro-rs-setup-${VERSION}-x64.exe\`。当前未做代码签名，首次运行 SmartScreen 会提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可。"
+            echo "- 绿色版：\`daro-rs-${VERSION}-windows-x64-portable.zip\`，解压即用，配置写在 exe 同目录，不写注册表。"
+            echo "- 应用内自动更新走安装包；绿色版用户请手动下载新版覆盖。"
+            echo "- 校验下载完整性：对照本页 \`SHA256SUMS.txt\`。"
+            echo "- 本版本仅提供 Windows x64 产物。"
             echo
-            echo "**发布地址**：https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
+            echo "**发布地址**：https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
           } > release-notes.md
           cat release-notes.md
 
-      # Gitee 发行版要用同一份正文（含 macOS 放行步骤），别让它在 Gitee 上
-      # 重新生成提交清单——Gitee 镜像仓的 tag/历史都不全，生成出来是错的。
+      # Gitee 发行版要用同一份正文，别让它在 Gitee 上重新生成提交清单——
+      # Gitee 镜像仓的 tag/历史都不全，生成出来是错的。
       - name: 发布说明随产物一起上传
         run: cp release-notes.md dist/
+
+      # tag 触发时 tag 一定已存在；手动触发的发版要自己补一个，
+      # 否则 gh release create --verify-tag 会拒（Gitee 发行版也绑死 git tag）。
+      - name: 确认 tag 存在（手动触发时自动补）
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "tag ${TAG} 已存在"
+            exit 0
+          fi
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "::error::tag 触发但本地没有 ${TAG} 引用，无法发布"
+            exit 1
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" -m "daro-rs ${VERSION}" "${GITHUB_SHA}"
+          git push origin "refs/tags/${TAG}"
 
       - name: 发布 release
         shell: bash
@@ -323,36 +320,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$tag" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          if gh release view "${TAG}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber --repo "$GITHUB_REPOSITORY"
             # 同版本重发时正文也要刷新，否则改动只落在附件里、发布页仍是旧说明。
-            gh release edit "$tag" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
+            gh release edit "${TAG}" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$tag" dist/* \
+            gh release create "${TAG}" dist/* \
               --repo "$GITHUB_REPOSITORY" \
-              --title "daro-rs v${tag#daro-rs-v}" \
+              --title "daro-rs v${VERSION}" \
               --notes-file release-notes.md \
               --verify-tag
           fi
           # 正式版要占住 Latest；gh 的 --latest 各版本支持不一，直接走 API 置位。
           # make_latest 在 API 里是字符串枚举，"true" 才是合法值，用 -F 会按布尔提交被 422 拒掉。
-          # PATCH 只认数字 release_id：先按 tag 取 id 再改，路径里直接拼 tag 会 404（步骤因此一直 exit 1）。
-          rid="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq .id)"
+          # PATCH 只认数字 release_id：先按 tag 取 id 再改，路径里直接拼 tag 会 404。
+          rid="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq .id)"
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${rid}" \
             -F prerelease=false -f make_latest=true > /dev/null
 
   # Gitee 发行版：下载镜像与发行版页面都在 Gitee 自己的机器上执行
   # （.workflow/gitee-publish.yml → daro-rs/scripts/gitee_publish.py）。从 GitHub
-  # 的 IP 调 Gitee v5 会撞风控（BangHe 项目实测：不稳定、疑似要登录态），
-  # 构建机换到 Gitee Go 的网络里；构建仍只在 GitHub（Gitee Go 没有 Windows/macOS runner）。
+  # 的 IP 调 Gitee v5 会撞风控，构建机换到 Gitee Go 的网络里；构建仍只在 GitHub。
   # 这里只按一下按钮（go-api）并等终态，失败让工作流变红。
   # 触发接口要求 Gitee 镜像仓 main 上已有 .workflow/gitee-publish.yml——镜像按需同步，
   # 第一次上线前先在 Gitee 仓库页点「同步」（见 .workflow/gitee-publish.yml 的说明）。
   publish-gitee:
     name: 同步发行版到 Gitee
-    if: github.ref_type == 'tag'
     needs: publish
+    # 手动触发且不发版时 publish 会被跳过，别让这一步跟着跑
+    if: needs.publish.result == 'success'
     runs-on: ubuntu-latest
     env:
       GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}

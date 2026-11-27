@@ -6,9 +6,10 @@
 GitHub Release 后经 go-api 触发它（daro-rs/scripts/trigger_gitee_pipeline.py），
 也可以在 Gitee Go 页面手动执行（补发 / 重跑）。
 
-构建只在 GitHub 做（Gitee Go 云端没有 Windows / macOS runner），这里不重新打包：
-从 GitHub Release 下回 5 个产物 + SHA256SUMS.txt（有 release-notes.md 也一起下），
-按校验和核对字节没坏，再在 Gitee 建同 tag 的发行版并挂附件。
+构建只在 GitHub 做（Gitee Go 云端没有 Windows runner），这里不重新打包：
+从 GitHub Release 下回 Windows 产物 + SHA256SUMS.txt（有 release-notes.md 也一起下），
+按校验和核对字节没坏，再在 Gitee 建同 tag 的发行版并挂附件。历史版本带
+macOS / Linux 产物时会一并搬，缺了不算失败。
 
 为什么不在 GitHub runner 上调 Gitee v5：从 GitHub 的 IP 调 Gitee 会撞风控
 （BangHe 项目实测：不稳定、疑似要登录态）。Gitee Go 构建机在 Gitee 自己的网络里。
@@ -21,7 +22,7 @@ GitHub Release 后经 go-api 触发它（daro-rs/scripts/trigger_gitee_pipeline.
      从 GitHub 原样取过来推过去（提交与 GitHub 一致，不带历史）；
   4. 建/复用发行版并挂附件（gitee_release.py，含回读校验）；
   5. 正文：优先用 Release 里的 release-notes.md 附件（由 GitHub 工作流生成，
-     含 macOS「仍要打开」说明）；旧版本没有该附件时退到 GitHub API 的正文。
+     含 Windows 下载/放行说明）；旧版本没有该附件时退到 GitHub API 的正文。
 
 凭据（Gitee Go 仓库级「通用变量」，界面配置，不进仓库；名字不能以 GITEE_ 开头）：
   DARO_GITEE_TOKEN  必填，私人令牌（projects 权限：推 tag + 调 v5 发行版接口）
@@ -99,14 +100,20 @@ def http(url: str, *, method: str = "GET", timeout: int = 60, headers: dict | No
         return 0, str(e).encode("utf-8", "replace")
 
 
-def asset_names(version: str) -> list[str]:
+def asset_names(version: str) -> list[tuple[str, bool]]:
+    """(文件名, 是否可选)。
+
+    发布工作流现在只打 Windows，所以 Windows 两个产物是必需的；
+    macOS / Linux 产物留在清单里只为兼容历史 Release（那些版本带全平台产物），
+    缺了不算失败，也不会挂到 Gitee 发行版上。
+    """
     return [
-        f"daro-rs-{version}-windows-x64-portable.zip",
-        f"daro-rs-setup-{version}-x64.exe",
-        f"daro-rs-{version}-macos-arm64.zip",
-        f"daro-rs-{version}-macos-x64.zip",
-        f"daro-rs-{version}-linux-x64.tar.gz",
-        "SHA256SUMS.txt",
+        (f"daro-rs-{version}-windows-x64-portable.zip", False),
+        (f"daro-rs-setup-{version}-x64.exe", False),
+        (f"daro-rs-{version}-macos-arm64.zip", True),
+        (f"daro-rs-{version}-macos-x64.zip", True),
+        (f"daro-rs-{version}-linux-x64.tar.gz", True),
+        ("SHA256SUMS.txt", False),
     ]
 
 
@@ -203,11 +210,11 @@ def fetch_release_body(tag: str, body_path: str) -> None:
     with open(body_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(f"daro-rs {tag[len(TAG_PREFIX):]}\n\n"
                 f"完整更新说明见 GitHub Release：{url}\n\n"
-                "### macOS 打开说明\n\n"
-                "- 当前安装包为 ad-hoc 签名，首次打开会被 Gatekeeper 拦下。双击后点「完成」，"
-                "到「系统设置 → 隐私与安全性 → 安全性」点「仍要打开」并输入密码，再双击启动。\n"
-                "- 或打开终端执行 `xattr -dr com.apple.quarantine <daro-rs.app 路径>` 后启动；"
-                "个别新版 macOS 上可能无效。\n")
+                "### 下载说明（Windows x64）\n\n"
+                "- 安装包 `daro-rs-setup-<版本>-x64.exe` 未做代码签名，首次运行 SmartScreen "
+                "会提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可。\n"
+                "- 绿色版解压即用，配置写在 exe 同目录；应用内自动更新走安装包。\n"
+                "- 校验下载完整性可用发布页的 `SHA256SUMS.txt`。\n")
 
 
 def git(*args: str, cwd: str, env: dict | None = None, hint: str = "") -> str:
@@ -303,10 +310,18 @@ def main() -> None:
     work = tempfile.mkdtemp(prefix="daro-gitee-publish-")
     try:
         paths = []
-        for name in asset_names(version):
+        sums_path = ""
+        for name, optional in asset_names(version):
             dest = os.path.join(work, name)
-            download(tag, name, dest)
-            paths.append(dest)
+            if not download(tag, name, dest, optional=optional):
+                log(f"  这个 Release 里没有 {name}，跳过（不影响其余产物）")
+                continue
+            if name == "SHA256SUMS.txt":
+                sums_path = dest
+            else:
+                paths.append(dest)
+        if not sums_path or not paths:
+            fail(f"GitHub Release {tag} 里没有可同步的产物（SHA256SUMS.txt 或安装包）")
         notes_path = os.path.join(work, "release-notes.md")
         body_path = os.path.join(work, "release-body.md")
         if download(tag, "release-notes.md", notes_path, optional=True):
@@ -314,7 +329,7 @@ def main() -> None:
         else:
             fetch_release_body(tag, body_path)
 
-        verify_sums(os.path.join(work, "SHA256SUMS.txt"), paths[:-1])
+        verify_sums(sums_path, paths)
 
         repo = os.path.join(work, "repo")
         os.makedirs(repo)

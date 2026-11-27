@@ -29,7 +29,12 @@ jetdb = "0.4"
 postgres = { version = "0.19", default-features = false }
 mysql = "28"
 redis = "1"
-mongodb = { version = "3.10", features = ["sync"] }
+# 2.8.2 是最后一个同时支持 MongoDB 3.6(wire 6) ~ 7.0(wire 21) 的官方驱动；
+# 3.x 硬编码要求 wire>=9(MongoDB 4.4+)，连 4.0 老库会在握手阶段被拒。
+# 用 tokio-sync（而非 sync）：sync 固定 async-executor =1.5.1，与 gpui-kit
+# 依赖链里 zbus 要求的 async-executor >=1.11 冲突；tokio-sync 复用项目已有
+# 的 tokio runtime，无此问题，两者的同步 API（mongodb::sync::Client）相同。
+mongodb = { version = "2.8.2", features = ["tokio-sync"] }
 # SQL Server 走纯 Rust 的 TDS：不依赖系统 ODBC 驱动，装完即用。
 # TLS 后端按平台选：Windows 用 SChannel（native-tls），macOS/Linux 用 rustls，
 # 都不需要用户另外装 OpenSSL。

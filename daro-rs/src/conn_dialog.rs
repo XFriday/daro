@@ -451,10 +451,10 @@ impl NewConnectionDialog {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { crate::backend::probe(&conn) })
+                .spawn(async move { crate::backend::probe_detail(&conn) })
                 .await;
             let text = match res {
-                Ok(()) => "连接成功".to_string(),
+                Ok(msg) => msg,
                 Err(e) => format!("连接失败：{e}"),
             };
             let _ = this.update(cx, |this, cx| {

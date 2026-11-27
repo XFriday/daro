@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access_driver;
+mod ai_dialog;
 mod art;
 mod backend;
 mod block_win;
@@ -28943,12 +28944,12 @@ fn ds_cols_of(app: &DaroApp, did: u64) -> Vec<DesignCol> {
     ///
     /// 不用平台的 click_count：它按屏幕坐标跨控件累计，双击对象列表开表后，
     /// 在网格同一位置单击会继承连击数。命中后清空，三连击不连锁。
-    /// 数据页是否只读：MongoDB / Access 只允许浏览。
+    /// 数据页是否只读：MongoDB 已支持按 _id 改值 / 增删行，只有 Access 只读。
     fn tab_read_only(&self, t: &OpenTab) -> bool {
         self.conns
             .iter()
             .find(|c| c.name == t.conn_name)
-            .is_some_and(|c| backend::is_read_only(c.kind))
+            .is_some_and(|c| backend::grid_read_only(c.kind))
     }
 
     /// 同上，按页签身份判断（右键菜单在改动前手里只有 ident）。
@@ -28956,7 +28957,7 @@ fn ds_cols_of(app: &DaroApp, did: u64) -> Vec<DesignCol> {
         self.conns
             .iter()
             .find(|c| c.name == ident.0)
-            .is_some_and(|c| backend::is_read_only(c.kind))
+            .is_some_and(|c| backend::grid_read_only(c.kind))
     }
 
     fn is_cell_double_click(&mut self, at: (usize, usize)) -> bool {
@@ -30330,7 +30331,7 @@ fn ds_cols_of(app: &DaroApp, did: u64) -> Vec<DesignCol> {
         };
         if self.tab_read_only(tab) {
             let dark = self.dark;
-            prompt_dialog::open_notice(dark, "只读", "MongoDB 连接为只读，暂不支持写回".to_string(), cx);
+            prompt_dialog::open_notice(dark, "只读", "该连接为只读，暂不支持写回".to_string(), cx);
             return;
         }
         let Some(conn) = self.conns.iter().find(|c| c.name == tab.conn_name).cloned() else {
@@ -38180,7 +38181,8 @@ impl DaroApp {
                     .test_support()
             };
             let tab_k: TabIdent = (t.conn_name.clone(), t.db, t.schema, t.cat, t.obj);
-            // MongoDB 只读：增 / 删 / 应用按钮置灰（右键菜单另有入口，方法内也拦）
+            // Access 只读：增 / 删 / 应用按钮置灰（右键菜单另有入口，方法内也拦）
+            // MongoDB 已可写：按 _id 改值 / 增删行
             let read_only = self.tab_read_only(t);
             // 导航条的「停止」和加载卡片上是同一个动作：只有「还能停」的取数在跑时
             // 才亮——写回后的重取不给停，按过停止之后也不再亮
@@ -38737,7 +38739,8 @@ impl DaroApp {
                 .child(div().flex_none().child(gicon(art::Glyph::AskAi)))
                 .child(div().text_size(px(12.)).text_color(fg).child("询问 AI"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    ent_coming_soon(this.dark, cx);
+                    let dark = this.dark;
+                    ai_dialog::open_ai_chat(dark, "SQL".to_string(), String::new(), cx);
                 }))
                 .test_support()
         };
@@ -42538,8 +42541,14 @@ impl DaroApp {
                         false,
                         None,
                         move |this, window, cx| {
-                            // 「询问 AI」整套是参考界面企业版能力，先给统一说明窗
-                            ent_coming_soon(this.dark, cx);
+                            // 三个 AI 入口都开聊天窗，预置对应的提问措辞
+                            let prefill = match i {
+                                0 => "解释这条 SQL 的执行计划与含义：",
+                                1 => "优化这条 SQL，给出改写建议：",
+                                _ => "按下面的需求生成 SQL：",
+                            };
+                            let dark = this.dark;
+                            ai_dialog::open_ai_chat(dark, "SQL".to_string(), prefill.to_string(), cx);
                             this.query_close_popup(qid, window, cx);
                         },
                         cx,

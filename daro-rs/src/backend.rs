@@ -33,10 +33,17 @@ pub fn is_real(kind: DbKind) -> bool {
     )
 }
 
-/// 引擎层是否只读（MongoDB 走游标写回，Access 是纯 Rust 解析文件页）。
-/// 网格编辑、建表 / 改表、导入、复制粘贴全部按这道门收放。
+/// 引擎层是否只读（Access 是纯 Rust 解析文件页）。
+///
+/// 注意：这个判断管的是「有没有 SQL / DDL 能力」，MongoDB 也在其中——它执行
+/// 不了 SQL、也建不了表。**网格能不能改数据是另一回事**，看 [grid_read_only]。
 pub fn is_read_only(kind: DbKind) -> bool {
     matches!(kind, DbKind::MongoDb | DbKind::Access)
+}
+
+/// 数据网格是否只读：Access 只读；MongoDB 支持改值 / 增删行（按 `_id` 定位）。
+pub fn grid_read_only(kind: DbKind) -> bool {
+    matches!(kind, DbKind::Access)
 }
 
 /// 这条连接走不走真库。
@@ -96,13 +103,17 @@ pub fn sqlserver_params(conn: &Connection, db: &str) -> sqlserver_driver::Params
     }
 }
 
-/// 连接表单 → MongoDB 档位。URI 的认证库固定 `admin`（与 Flutter 版一致）。
+/// 连接表单 → MongoDB 档位。
+///
+/// 认证库默认 `admin`（与 Flutter 版一致）；表单里的「数据库」只当认证库的
+/// 备选——先按 `admin` 认，失败再拿它试一次（v7 上把用户建在业务库里很常见）。
 pub fn mongo_params(conn: &Connection) -> mongo_driver::Params {
     mongo_driver::Params {
         host: conn.host.trim().to_string(),
         port: if conn.port == 0 { 27017 } else { conn.port },
         user: conn.user.clone(),
         password: conn.password.clone(),
+        auth_source: conn.database.trim().to_string(),
     }
 }
 
@@ -295,9 +306,9 @@ impl Target {
         match self {
             Target::Sqlite { conn, .. } | Target::Access { conn, .. } => conn.clone(),
             Target::Pg { conn, db, .. } => pg_driver::key(conn, db),
-            Target::MySql { conn, .. } | Target::SqlServer { conn, .. } | Target::Mongo { conn, .. } => {
-                conn.clone()
-            }
+            Target::MySql { conn, .. }
+            | Target::SqlServer { conn, .. }
+            | Target::Mongo { conn, .. } => conn.clone(),
         }
     }
 
@@ -352,7 +363,10 @@ impl Target {
         match self {
             Target::Sqlite { conn, path, .. } => sqlite_driver::ensure(conn, path),
             Target::Access {
-                conn, path, password, ..
+                conn,
+                path,
+                password,
+                ..
             } => access_driver::ensure(conn, path, password.as_deref()),
             Target::Pg { params, .. } => pg_driver::ensure(&self.keyed(), params),
             Target::MySql { params, .. } => mysql_driver::ensure(&self.keyed(), params),
@@ -491,20 +505,15 @@ impl Target {
             Target::Sqlite { conn, .. } => {
                 sqlite_driver::count_table(conn, self.space(), table, where_sql)
             }
-            Target::Pg { .. } => pg_driver::count_table(&self.keyed(), self.space(), table, where_sql),
+            Target::Pg { .. } => {
+                pg_driver::count_table(&self.keyed(), self.space(), table, where_sql)
+            }
             Target::MySql { .. } => {
                 mysql_driver::count_table(&self.keyed(), self.space(), table, where_sql)
             }
             Target::SqlServer {
                 db, schema, params, ..
-            } => sqlserver_driver::count_table(
-                &self.keyed(),
-                params,
-                db,
-                schema,
-                table,
-                where_sql,
-            ),
+            } => sqlserver_driver::count_table(&self.keyed(), params, db, schema, table, where_sql),
             Target::Mongo { db, params, .. } => {
                 mongo_driver::count_docs(&self.keyed(), params, db, table)
             }
@@ -545,14 +554,10 @@ impl Target {
                 limit,
                 offset,
             ),
-            Target::SqlServer {
-                db, schema, ..
-            } => sqlserver_driver::select_table_sql(
+            Target::SqlServer { db, schema, .. } => sqlserver_driver::select_table_sql(
                 cols, db, schema, table, where_sql, orders, limit, offset,
             ),
-            Target::Mongo { db, .. } => {
-                mongo_driver::page_sql(db, table, orders, limit, offset)
-            }
+            Target::Mongo { db, .. } => mongo_driver::page_sql(db, table, orders, limit, offset),
             // Access 不跑 SQL：状态栏只展示等价的「整表读取」
             Target::Access { .. } => format!("SELECT * FROM {}", self.qualified_table(table)),
         }
@@ -565,16 +570,14 @@ impl Target {
             return Vec::new();
         }
         match self {
-            Target::Sqlite { conn, .. } => {
-                sqlite_driver::all_columns_by_table(conn, self.space())
-            }
+            Target::Sqlite { conn, .. } => sqlite_driver::all_columns_by_table(conn, self.space()),
             Target::Pg { .. } => pg_driver::all_columns_by_table(&self.keyed(), self.space()),
             Target::MySql { params, .. } => {
                 mysql_driver::all_columns_by_table(params, self.space())
             }
-            Target::SqlServer {
-                schema, params, ..
-            } => sqlserver_driver::all_columns_by_table(&self.keyed(), params, schema),
+            Target::SqlServer { schema, params, .. } => {
+                sqlserver_driver::all_columns_by_table(&self.keyed(), params, schema)
+            }
             Target::Access { conn, .. } => access_driver::all_columns_by_table(conn),
             // MongoDB 没有固定列：补全只能按集合名做，列名留给网格按文档现算
             Target::Mongo { .. } => Vec::new(),
@@ -610,11 +613,11 @@ impl Target {
             Target::MySql { .. } => {
                 mysql_driver::execute_stmt(&self.keyed(), self.space(), stmt, max_rows)
             }
-            Target::SqlServer { .. } => sqlserver_driver::execute_stmt(&self.keyed(), stmt, max_rows),
-            Target::Mongo { .. } => Err("MongoDB 不支持 SQL 语句执行，请使用集合浏览".to_string()),
-            Target::Access { .. } => {
-                Err("Access 连接为只读，不支持执行 SQL 语句".to_string())
+            Target::SqlServer { .. } => {
+                sqlserver_driver::execute_stmt(&self.keyed(), stmt, max_rows)
             }
+            Target::Mongo { .. } => Err("MongoDB 不支持 SQL 语句执行，请使用集合浏览".to_string()),
+            Target::Access { .. } => Err("Access 连接为只读，不支持执行 SQL 语句".to_string()),
         }
     }
 
@@ -676,7 +679,7 @@ impl Target {
         }
     }
 
-    /// 网格工作集写回。MongoDB / Access 只读。
+    /// 网格工作集写回。MongoDB 按 `_id` 改值 / 增删行，Access 只读。
     pub fn apply(&self, ch: &GridChanges<'_>) -> Result<String, String> {
         self.ensure()?;
         match self {
@@ -686,7 +689,9 @@ impl Target {
             Target::SqlServer {
                 db, schema, params, ..
             } => sqlserver_driver::apply_changes(&self.keyed(), params, db, schema, ch),
-            Target::Mongo { .. } => Err("MongoDB 连接为只读，暂不支持写回".to_string()),
+            Target::Mongo { db, params, .. } => {
+                mongo_driver::apply_changes(&self.keyed(), params, db, ch.table, ch)
+            }
             Target::Access { .. } => Err("Access 连接为只读，暂不支持写回".to_string()),
         }
     }
@@ -754,14 +759,12 @@ impl Target {
                 mysql_driver::execute_stmt(conn, "", &format!("DROP DATABASE IF EXISTS {q}"), 0)
                     .map(|_| ())
             }
-            Target::SqlServer { conn, .. } => {
-                sqlserver_driver::execute_stmt(
-                    conn,
-                    &format!("USE master; DROP DATABASE IF EXISTS {q}"),
-                    0,
-                )
-                .map(|_| ())
-            }
+            Target::SqlServer { conn, .. } => sqlserver_driver::execute_stmt(
+                conn,
+                &format!("USE master; DROP DATABASE IF EXISTS {q}"),
+                0,
+            )
+            .map(|_| ()),
             Target::Access { .. } | Target::Sqlite { .. } | Target::Mongo { .. } => Err(
                 "该连接类型不支持通过 DDL 删除库（SQLite 请到文件系统删除库文件，Access 为只读）"
                     .to_string(),
@@ -813,10 +816,12 @@ impl Target {
             Target::SqlServer { conn, .. } => {
                 sqlserver_driver::execute_stmt(conn, &format!("DROP SCHEMA {q}"), 0).map(|_| ())
             }
-            Target::Access { .. } | Target::Sqlite { .. } | Target::Mongo { .. }
-            | Target::MySql { .. } => Err(
-                "该连接类型没有独立的模式层（MySQL 删库请用「删除数据库」）".to_string(),
-            ),
+            Target::Access { .. }
+            | Target::Sqlite { .. }
+            | Target::Mongo { .. }
+            | Target::MySql { .. } => {
+                Err("该连接类型没有独立的模式层（MySQL 删库请用「删除数据库」）".to_string())
+            }
         }
     }
 
@@ -922,15 +927,13 @@ impl Target {
                 continue_on_error,
                 tx,
             ),
-            (Target::SqlServer { .. }, Job::SqlServer(j)) => {
-                sqlserver_driver::run_script(
-                    j,
-                    stmts,
-                    sqlserver_driver::QUERY_ROW_LIMIT,
-                    continue_on_error,
-                    tx,
-                )
-            }
+            (Target::SqlServer { .. }, Job::SqlServer(j)) => sqlserver_driver::run_script(
+                j,
+                stmts,
+                sqlserver_driver::QUERY_ROW_LIMIT,
+                continue_on_error,
+                tx,
+            ),
             // Access 只读：脚本入口在功能区就被置灰，这里兜住直接调用。
             // Access 不支持事务（supports_tx == false），tx 必为 None，原样还回。
             (Target::Access { .. }, _) => (
@@ -1113,6 +1116,24 @@ pub fn probe(conn: &Connection) -> Result<(), String> {
         DbKind::MongoDb => mongo_driver::probe(&mongo_params(conn)),
         DbKind::Redis => redis_driver::probe(&redis_params(conn)),
     }
+}
+
+/// 「测试连接」的成功回执：MongoDB 顺带报服务端版本，界面上能一眼看出连的是
+/// 不是 7.x（其余引擎只说连上了，口径不变）。
+pub fn probe_detail(conn: &Connection) -> Result<String, String> {
+    if conn.demo {
+        return Err("这是演示连接，不连真实数据库".to_string());
+    }
+    if conn.kind == DbKind::MongoDb {
+        let info = mongo_driver::probe_info(&mongo_params(conn))?;
+        return Ok(if info.version.is_empty() {
+            "连接成功".to_string()
+        } else {
+            format!("连接成功（MongoDB {}）", info.version)
+        });
+    }
+    probe(conn)?;
+    Ok("连接成功".to_string())
 }
 
 #[cfg(test)]
