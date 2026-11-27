@@ -154,6 +154,138 @@ impl Render for AiSettings {
     }
 }
 
+/// 打开「AI 自动填充」窗口：描述字段规则，让模型生成可直接粘贴的示例数据行。
+pub(crate) fn open_ai_fill(dark: bool, cx: &mut App) {
+    let mut options = ui::dialog_options();
+    options.window_min_size = Some(size(px(520.), px(420.)));
+    options.window_bounds = Some(WindowBounds::centered(size(px(680.), px(480.)), cx));
+    if let Some(t) = options.titlebar.as_mut() {
+        t.title = Some("AI 自动填充".into());
+    }
+    if let Err(e) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| AiFill::new(dark, window, cx))
+    }) {
+        eprintln!("failed to open AI fill window: {e}");
+    }
+}
+
+struct AiFill {
+    dark: bool,
+    _esc: Subscription,
+    prompt: Entity<InputState>,
+    result: String,
+    busy: bool,
+}
+
+impl AiFill {
+    fn new(dark: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            dark,
+            _esc: ui::close_on_escape(window, cx),
+            prompt: cx.new(|cx| InputState::new(window, cx)),
+            result: String::new(),
+            busy: false,
+        }
+    }
+
+    fn pal(&self) -> Palette {
+        Palette::of(self.dark)
+    }
+
+    fn generate(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let q = self.prompt.read(cx).value().trim().to_string();
+        if q.is_empty() {
+            self.result = "先描述要生成的字段与规则（如：姓名、年龄 18-60、城市）".to_string();
+            cx.notify();
+            return;
+        }
+        let cfg = Config::load();
+        self.busy = true;
+        self.result = "生成中…".to_string();
+        cx.notify();
+
+        let fut = cx.background_executor().spawn(async move {
+            let messages = vec![
+                Message::system(
+                    "你是数据填充助手。用户描述字段规则后，输出制表符分隔的示例数据，\
+                     第一行是字段名，后面最多 20 行数据。只输出数据本身，不要解释、不要代码块。\
+                     不要生成真实个人敏感信息。"
+                        .to_string(),
+                ),
+                Message::user(q),
+            ];
+            ai::chat(&cfg, &messages)
+        });
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.result = match res {
+                    Ok(text) => text,
+                    Err(e) => format!("生成失败：{e}"),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for AiFill {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.pal();
+        let dark = self.dark;
+        let busy = self.busy;
+        v_flex()
+            .w_full()
+            .h_full()
+            .p(px(16.))
+            .gap(px(10.))
+            .bg(to_hsla(p.background))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(to_hsla(p.muted_foreground))
+                    .child("描述字段与取值规则，AI 生成制表符分隔的示例数据；复制后可粘进网格。"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(10.))
+                    .rounded(px(6.))
+                    .bg(to_hsla(p.dialog_surface))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(to_hsla(p.foreground))
+                            .child(self.result.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .max_h(px(120.))
+                    .child(ui::field_input(&self.prompt, dark, window, cx)),
+            )
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .justify_end()
+                    .child(
+                        ui::secondary_button("ai-fill-settings", "设置")
+                            .on_click(cx.listener(move |_, _, _, cx| open_ai_settings(dark, cx))),
+                    )
+                    .child(
+                        ui::primary_button_enabled("ai-fill-go", "生成", dark, !busy, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.generate(cx))),
+                    ),
+            )
+    }
+}
+
 // ── 询问 AI ────────────────────────────────────────────────────────────────
 
 /// 打开「询问 AI」对话窗口。`dialect` 是当前连接的 SQL 方言，进 system 提示。

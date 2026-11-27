@@ -24,10 +24,9 @@ use gpui_kit::*;
 
 use crate::{
     Act, CloseAllTabs, CloseTab, DaroApp, EditFindNext, EditSelectStmt, GridCopy, GridPaste,
-    GridRedo, GridSelectAll, GridUndo, MinimizeWindow, OpenExtensions, OpenOptions, QuitApp,
-    QueryFind, QueryReplace, QueryRun, QueryRunStmt, QueryStop, RefreshView, Save,
-    ToggleFullscreen,
-    LEFT_W, RIGHT_W, RUN_PANE_LABELS,
+    GridRedo, GridSelectAll, GridUndo, LEFT_W, MinimizeWindow, OpenExtensions, OpenOptions,
+    QueryFind, QueryReplace, QueryRun, QueryRunStmt, QueryStop, QuitApp, RIGHT_W, RUN_PANE_LABELS,
+    RefreshView, Save, ToggleFullscreen,
 };
 
 /// 第一栏（应用菜单）的名字。macOS 会把它画成程序名那一栏。
@@ -70,6 +69,8 @@ pub(crate) enum Cmd {
     QuoteCopy,
     ToggleContinueOnError,
     Explain,
+    AiChat,
+    AiFill,
     AddFavorite,
     OpenFavorite,
     ClearFavorite,
@@ -280,16 +281,14 @@ fn edit_menu(app: &DaroApp, bare: bool) -> Menu {
             MenuItem::action("复制", GridCopy).disabled(!has_sel),
             MenuItem::action("粘贴", GridPaste).disabled(!has_clip),
             sep(),
-            MenuItem::action("全选", GridSelectAll)
-                .disabled(app.pane_objects_visible().is_empty()),
+            MenuItem::action("全选", GridSelectAll).disabled(app.pane_objects_visible().is_empty()),
         ]);
     }
 
     if app.active_query_id().is_some() {
         let has_sel = active_query_state(app).is_some_and(|q| q.has_selection);
-        let quote = |label: &str, ch: char| {
-            mi_arg(label, Cmd::QuoteCopy, ch as u32).disabled(!has_sel)
-        };
+        let quote =
+            |label: &str, ch: char| mi_arg(label, Cmd::QuoteCopy, ch as u32).disabled(!has_sel);
         return Menu::new("编辑").items(vec![
             MenuItem::action("撤消", ed::Undo),
             MenuItem::action("重做", ed::Redo),
@@ -454,16 +453,13 @@ fn result_items(app: &DaroApp) -> Vec<MenuItem> {
         }
     }
     items.push(sep());
-    items.push(
-        MenuItem::action("在编辑器下方显示结果", NoAction).checked(true),
-    );
+    items.push(MenuItem::action("在编辑器下方显示结果", NoAction).checked(true));
     items.push(dead("在编辑器旁边显示结果"));
     items.push(dead("在新页面显示结果"));
     items.push(sep());
     for (pane_no, label) in RUN_PANE_LABELS.iter().enumerate() {
         items.push(
-            mi_arg(*label, Cmd::SetRunPane, pane_no as u32)
-                .checked(app.run_pane == pane_no as u8),
+            mi_arg(*label, Cmd::SetRunPane, pane_no as u32).checked(app.run_pane == pane_no as u8),
         );
     }
     items
@@ -607,7 +603,7 @@ fn table_menu(app: &DaroApp) -> Menu {
         sub("排序", sort_items),
         mi("移除所有筛选 & 排序", Cmd::ClearFilterSort),
         sep(),
-        mi("AI 自动填充...", Cmd::ComingSoon),
+        mi("AI 自动填充...", Cmd::AiFill),
         sep(),
         MenuItem::action("刷新", RefreshView),
     ])
@@ -628,13 +624,13 @@ fn query_menu(app: &DaroApp) -> Menu {
         mi("遇到错误时继续", Cmd::ToggleContinueOnError).checked(continue_on_error),
         sep(),
         mi("解释", Cmd::Explain),
-        mi("询问 AI...", Cmd::ComingSoon),
+        mi("询问 AI...", Cmd::AiChat),
         sub(
             "AI 处理",
             vec![
-                mi("解释 SQL", Cmd::ComingSoon),
-                mi("优化 SQL", Cmd::ComingSoon),
-                mi("生成 SQL", Cmd::ComingSoon),
+                mi("解释 SQL", Cmd::AiChat),
+                mi("优化 SQL", Cmd::AiChat),
+                mi("生成 SQL", Cmd::AiChat),
             ],
         ),
     ])
@@ -733,9 +729,7 @@ pub(crate) fn wire_menu_actions(root: Entity<DaroApp>, win: AnyWindowHandle, cx:
         let root = root_cmd.clone();
         cx.defer(move |cx| {
             let _ = win.update(cx, |_, window, cx| {
-                root.update(cx, |this, cx| {
-                    run_menu_command(this, cmd, arg, window, cx)
-                });
+                root.update(cx, |this, cx| run_menu_command(this, cmd, arg, window, cx));
             });
         });
     });
@@ -870,6 +864,12 @@ pub(crate) fn run_menu_command(
                 app.query_explain(qid, window, cx);
             }
         }
+        Cmd::AiChat => {
+            crate::ai_dialog::open_ai_chat(app.dark, "SQL".to_string(), String::new(), cx);
+        }
+        Cmd::AiFill => {
+            crate::ai_dialog::open_ai_fill(app.dark, cx);
+        }
         Cmd::AddFavorite => {
             if let Some(ix) = app.active_tab.checked_sub(1) {
                 app.start_add_favorite_for_tab(ix, cx);
@@ -910,8 +910,7 @@ pub(crate) fn run_menu_command(
 fn disable_menu_autoenables() {
     use objc2::runtime::AnyObject;
     unsafe {
-        let app: *mut AnyObject =
-            objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
+        let app: *mut AnyObject = objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
         if app.is_null() {
             return;
         }
@@ -988,8 +987,14 @@ mod tests {
         for name in ["文件", "编辑", "查看", "收藏夹", "工具", "窗口", "帮助"] {
             assert!(names.contains(&name.to_string()), "缺「{name}」：{names:?}");
         }
-        assert!(!names.contains(&"查询".to_string()), "没有查询页就没有「查询」菜单");
-        assert!(!names.contains(&"表".to_string()), "没有数据页就没有「表」菜单");
+        assert!(
+            !names.contains(&"查询".to_string()),
+            "没有查询页就没有「查询」菜单"
+        );
+        assert!(
+            !names.contains(&"表".to_string()),
+            "没有数据页就没有「表」菜单"
+        );
 
         // 刚打开：保存 / 关页点不动或整组不出现，关闭窗口可以。
         let file = menus.iter().find(|m| m.name == "文件").unwrap();
@@ -1002,8 +1007,14 @@ mod tests {
         );
         assert!(item(&menus, "文件", "关闭选项卡").is_disabled());
         assert!(!item(&menus, "文件", "关闭窗口").is_disabled());
-        assert!(item(&menus, "编辑", "复制").is_disabled(), "没选对象就复制不了");
-        assert!(item(&menus, "编辑", "全选").is_disabled(), "面板没对象就全选不了");
+        assert!(
+            item(&menus, "编辑", "复制").is_disabled(),
+            "没选对象就复制不了"
+        );
+        assert!(
+            item(&menus, "编辑", "全选").is_disabled(),
+            "面板没对象就全选不了"
+        );
         let edit = menus.iter().find(|m| m.name == "编辑").unwrap();
         assert_eq!(edit.items.len(), 4, "复制 / 粘贴 ─ 全选");
 
@@ -1025,8 +1036,14 @@ mod tests {
 
         let menus = app.read_with(cx, |a, _| build_menus(a, false));
         let names = menu_names(&menus);
-        assert!(names.contains(&"查询".to_string()), "查询页要出「查询」：{names:?}");
-        assert!(names.contains(&"格式".to_string()), "查询页要出「格式」：{names:?}");
+        assert!(
+            names.contains(&"查询".to_string()),
+            "查询页要出「查询」：{names:?}"
+        );
+        assert!(
+            names.contains(&"格式".to_string()),
+            "查询页要出「格式」：{names:?}"
+        );
         assert!(!names.contains(&"表".to_string()));
         assert!(!item(&menus, "文件", "保存").is_disabled());
         assert!(!item(&menus, "文件", "另存为...").is_disabled());
@@ -1036,7 +1053,10 @@ mod tests {
         assert!(!item(&menus, "编辑", "替换").is_disabled());
         assert!(item(&menus, "编辑", "剪切").is_disabled());
         let quoted = submenu(&menus, "编辑", "含引号复制");
-        assert!(quoted.items.iter().all(|i| i.is_disabled()), "没有选区时三档引号复制都灰");
+        assert!(
+            quoted.items.iter().all(|i| i.is_disabled()),
+            "没有选区时三档引号复制都灰"
+        );
         // 「查看 ▸ 结果」在还没有结果时列一行说明。
         let results = submenu(&menus, "查看", "结果");
         assert!(results.items[0].is_disabled());
