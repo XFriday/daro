@@ -11,6 +11,7 @@ mod art;
 mod backend;
 mod block_win;
 mod catalog;
+mod clickhouse_driver;
 mod cell_value;
 mod column_dialog;
 mod combo;
@@ -27,54 +28,57 @@ mod extensions_dialog;
 mod favorites;
 mod filter;
 mod filter_value_dialog;
+mod mock;
+mod move_paint_skip;
+mod menu;
+mod mysql_driver;
+mod oracle_driver;
+mod ncx_export_dialog;
+mod sqlite_driver;
+mod pg_driver;
+mod redis_driver;
+mod mongo_driver;
+mod sqlserver_driver;
+mod snowflake_driver;
+mod sql_completion;
+mod snippet;
+mod sql_format;
+mod sql_highlight;
+mod json_highlight;
+mod sql_preview;
+mod structure_compare;
+mod table_copy;
+mod object_copy;
+mod table_ops;
+mod table_paste_dialog;
+mod ui;
+mod value_format;
+mod update;
+mod update_dialog;
+mod update_badge;
+mod release_notes;
+mod ncx_import_dialog;
+mod ncx;
+mod options_dialog;
+mod theme_dialog;
 mod hash_value_dialog;
 mod history;
 mod history_dialog;
-mod json_highlight;
 mod mcp_page;
-mod menu;
-mod mock;
-mod mongo_driver;
-mod move_paint_skip;
-mod mysql_driver;
-mod ncx;
-mod ncx_export_dialog;
-mod ncx_import_dialog;
-mod object_copy;
-mod options_dialog;
 mod palette;
-mod pg_driver;
 mod prompt_dialog;
-mod redis_driver;
-mod release_notes;
+mod zed_icons;
+mod tabler_assets;
 mod role_design;
 mod save_query_dialog;
 mod saved_queries;
-mod snippet;
 mod sql_assoc;
-mod sql_completion;
 mod sql_dump;
 mod sql_dump_dialog;
 mod sql_file_run_dialog;
-mod sql_format;
-mod sql_highlight;
-mod sql_preview;
-mod sqlite_driver;
-mod sqlserver_driver;
-mod structure_compare;
-mod table_copy;
 mod table_export;
 mod table_export_dialog;
-mod table_ops;
-mod table_paste_dialog;
-mod theme_dialog;
-mod ui;
-mod update;
-mod update_badge;
-mod update_dialog;
-mod value_format;
 mod window_drag;
-mod zed_icons;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -89,8 +93,7 @@ use serde::{Deserialize, Serialize};
 use gpui_kit::assets::IconNamed as _;
 use gpui_kit::base::input as input_actions;
 
-use crate::zed_icons::ZedIcon;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use crate::zed_icons::{IconTheme, ZedIcon};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{
     Editor, EditorState, Input, InputEvent, InputHighlighter, InputState, RangeDecoration,
@@ -100,6 +103,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ui::{
+    divider_v, STATUS_GAP, STATUS_INNER_GAP, STATUS_PAD_X, UI_TEXT_SIZE,
+};
 
 actions!(
     daro,
@@ -171,7 +177,7 @@ const SIDE_SPLITTER_W: f32 = 5.;
 /// 连接树底部筛选弹层的选项数：与新建连接向导共用同一份类型清单
 const TREE_TYPE_COUNT: usize = conn_dialog::TILES.len();
 /// 树顶搜索条高：筛选弹层锚在这一行右端按钮的正下方，两处要用同一个数
-const SEARCH_BAR_H: f32 = 30.;
+const SEARCH_BAR_H: f32 = ui::TOOLBAR_H;
 /// 搜索条右内边距（工具组与栏右边框之间留的缝）
 const SEARCH_BAR_PR: f32 = 4.;
 /// 树顶工具组：筛选 / 星标 / 定位 / 折叠，四枚方块加间距，整组靠右对齐
@@ -188,8 +194,9 @@ const RIBBON_H: f32 = 32.;
 const TITLE_H: f32 = 32.;
 /// 标题栏内菜单按钮的高度（菜单本身不再单独占一行）。
 const MENU_H: f32 = 26.;
-/// 状态栏高度，与 Zed 一致。
-const STATUS_BAR_H: f32 = 24.;
+/// 状态栏高度，照 Zed `StatusBar` 的 `p(Base04)` 4 + 条目 22 + 4。
+/// 主界面几处纵向排版按它预留高度，所以条带本身也吃这个定高。
+const STATUS_BAR_H: f32 = 30.;
 const WIN_BTN_W: f32 = 46.;
 
 // ── 数据页密度档（照参考界面数据页 1:1：工具条 27 / 表头两行 20+17 / 行 20）──
@@ -201,6 +208,9 @@ const T_HEAD_NAME_H: f32 = 21.;
 const T_HEAD_TYPE_H: f32 = 18.;
 /// 数据行高
 const T_ROW_H: f32 = 22.;
+/// 横向滚动条轨道厚度：gpui-base 默认 WIDTH = 4*2+8 = 16。覆盖式滚动条贴在
+/// 网格区底边，会压住最后一行；网格区底部按它单独留一条轨道让给横向滚动条。
+const T_HBAR_H: f32 = 16.;
 /// 行虚拟化上下多画几行当缓冲，避免快速滚动时视口边上一帧空白。
 const T_OVERSCAN: usize = 16;
 /// 列虚拟化左右多画几列当缓冲：宽表每帧只建视口附近的列。
@@ -789,7 +799,7 @@ fn table_copy_ready(conn: &mock::Connection) -> bool {
     backend::is_real_conn(conn)
         && matches!(
             conn.kind,
-            DbKind::SQLite | DbKind::PostgreSql | DbKind::MySql | DbKind::SqlServer
+            DbKind::SQLite | DbKind::PostgreSql | DbKind::MySql | DbKind::MariaDb | DbKind::SqlServer
         )
 }
 
@@ -807,9 +817,12 @@ static EMPTY_CONN: mock::Connection = mock::Connection {
     database: String::new(),
     user: String::new(),
     password: String::new(),
+    save_password: true,
     group: String::new(),
     connected: false,
     demo: false,
+    snowflake: None,
+    oracle: None,
 };
 
 /// 数据网格的客户端布局（列宽 / 列序）。只影响本机显示，绝不写回表结构。
@@ -859,6 +872,8 @@ struct Store {
     /// 旧存档缺字段时按 `dark` 落 2026 明暗档
     #[serde(default)]
     theme: String,
+    #[serde(default)]
+    icon_theme: IconTheme,
     list_view: bool,
     show_info: bool,
     /// 左侧对象树是否显示；旧存档缺字段时按显示处理
@@ -902,6 +917,21 @@ fn default_run_pane() -> u8 {
 
 pub(crate) fn default_ui_font() -> String {
     "Segoe UI".to_string()
+}
+
+/// 落盘用的连接清单：没勾「保存密码」的条目抹掉口令。内存里那份仍带着，
+/// 当前会话照连；下次启动口令是空的，走连接前的口令窗。
+fn persistable_conns(conns: &[mock::Connection]) -> Vec<mock::Connection> {
+    conns
+        .iter()
+        .map(|c| {
+            let mut c = c.clone();
+            if !c.save_password {
+                c.password.clear();
+            }
+            c
+        })
+        .collect()
 }
 
 /// 数据目录：`DARO_DATA_DIR` 可覆盖（开发 / 验证用），绿色版走 exe 旁的
@@ -1021,6 +1051,70 @@ fn est_text_w(s: &str, size: f32) -> f32 {
         * size
 }
 
+/// 网格里画出来那一层的文本：把换行/制表折成可见的 `\n` `\t`。gpui 的
+/// `truncate()` 只是 nowrap + 省略号，`\n` 照样硬换行，值里带换行就会把 22px
+/// 的行高撑破、压到下面几行（ClickHouse 日志这类多行文本必踩）。
+/// 只影响显示：复制、编辑、导出、写回都还是原值。
+fn cell_display(s: &str) -> String {
+    if !s.contains(['\n', '\r', '\t']) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut prev_cr = false;
+    for c in s.chars() {
+        match c {
+            // CRLF 算一个换行，别折成两个
+            '\n' if prev_cr => prev_cr = false,
+            '\n' | '\r' => {
+                out.push_str("\\n");
+                prev_cr = c == '\r';
+            }
+            '\t' => {
+                out.push_str("\\t");
+                prev_cr = false;
+            }
+            other => {
+                out.push(other);
+                prev_cr = false;
+            }
+        }
+    }
+    out
+}
+
+/// 工作集 → 基线行的下标对齐表（改动格上色、待应用统计都用它）。
+///
+/// 行身份唯一时按身份配对；同一身份出现多次时按出现顺序逐分配对。以前这里
+/// 是 `HashMap<键, 下标>`，重复键会被压成「全指向最后一次出现」，于是拿别人的
+/// 行当基线比 —— ClickHouse 的排序键（Timestamp, ServiceName, RequestId）在一页
+/// 里成百上千行撞同一个值，表页一打开满屏淡琥珀「待应用」，其实一格都没改。
+/// 配不上的身份留 `None`：宁可不上色，也不拿无关行当基线。
+fn grid_align_base(
+    data_keys: &[db_types::RowKey],
+    base_keys: &[db_types::RowKey],
+    data_len: usize,
+    base_len: usize,
+) -> Vec<Option<usize>> {
+    use std::collections::HashMap;
+    use std::collections::VecDeque;
+    if !data_keys.iter().any(|k| !k.is_empty()) {
+        // 没有行身份（demo / 视图）：行数一致才按下标对齐，否则没有可比对象
+        return if data_len == base_len {
+            (0..data_len).map(Some).collect()
+        } else {
+            vec![None; data_len]
+        };
+    }
+    let mut pool: HashMap<&[String], VecDeque<usize>> = HashMap::new();
+    for (i, k) in base_keys.iter().enumerate() {
+        pool.entry(k.as_slice()).or_default().push_back(i);
+    }
+    data_keys
+        .iter()
+        .map(|k| pool.get_mut(k.as_slice()).and_then(VecDeque::pop_front))
+        .collect()
+}
+
 fn blend(a: u32, b: u32, t: f32) -> u32 {
     let mix = |x: u32, y: u32| {
         let v = (x as f32 * (1. - t) + y as f32 * t).round() as u32;
@@ -1047,11 +1141,13 @@ fn copy_as_insert(
         return String::new();
     }
     let qcol = |name: &str| match kind {
-        DbKind::MySql | DbKind::MongoDb | DbKind::Redis => format!("`{name}`"),
+        DbKind::MySql | DbKind::MariaDb | DbKind::MongoDb | DbKind::Redis | DbKind::ClickHouse => format!("`{name}`"),
         _ => format!("\"{name}\""),
     };
     let qtable = match kind {
-        DbKind::MySql | DbKind::MongoDb | DbKind::Redis => format!("`{db}`.`{table}`"),
+        DbKind::MySql | DbKind::MariaDb | DbKind::MongoDb | DbKind::Redis | DbKind::ClickHouse => {
+            format!("`{db}`.`{table}`")
+        }
         _ => format!("\"{schema}\".\"{table}\""),
     };
     let col_list = cols.iter().map(|c| qcol(c)).collect::<Vec<_>>().join(", ");
@@ -1092,11 +1188,13 @@ fn copy_as_update(
         return String::new();
     }
     let qcol = |name: &str| match kind {
-        DbKind::MySql | DbKind::MongoDb | DbKind::Redis => format!("`{name}`"),
+        DbKind::MySql | DbKind::MariaDb | DbKind::MongoDb | DbKind::Redis | DbKind::ClickHouse => format!("`{name}`"),
         _ => format!("\"{name}\""),
     };
     let qtable = match kind {
-        DbKind::MySql | DbKind::MongoDb | DbKind::Redis => format!("`{db}`.`{table}`"),
+        DbKind::MySql | DbKind::MariaDb | DbKind::MongoDb | DbKind::Redis | DbKind::ClickHouse => {
+            format!("`{db}`.`{table}`")
+        }
         _ => format!("\"{schema}\".\"{table}\""),
     };
     let pk = cols[0];
@@ -1141,11 +1239,13 @@ fn copy_as_select(
         return String::new();
     }
     let qcol = |name: &str| match kind {
-        DbKind::MySql | DbKind::MongoDb | DbKind::Redis => format!("`{name}`"),
+        DbKind::MySql | DbKind::MariaDb | DbKind::MongoDb | DbKind::Redis | DbKind::ClickHouse => format!("`{name}`"),
         _ => format!("\"{name}\""),
     };
     let qtable = match kind {
-        DbKind::MySql | DbKind::MongoDb | DbKind::Redis => format!("`{db}`.`{table}`"),
+        DbKind::MySql | DbKind::MariaDb | DbKind::MongoDb | DbKind::Redis | DbKind::ClickHouse => {
+            format!("`{db}`.`{table}`")
+        }
         _ => format!("\"{schema}\".\"{table}\""),
     };
     let pk = cols[0];
@@ -2183,38 +2283,22 @@ impl OpenTab {
     /// 待应用统计：(改动格数, 新增行, 删除行)。和基线比时优先按行身份对齐；
     /// demo / 无行标识的表退回同下标对齐（删行后可能把后面的行算成改动）。
     fn grid_pending(&self) -> (usize, usize, usize) {
-        use std::collections::HashMap;
         let has_key = self.row_keys.iter().any(|k| !k.is_empty());
-        let mut changed = 0;
-        if has_key {
-            let base: HashMap<&[String], usize> = self
-                .baseline_row_keys
-                .iter()
-                .enumerate()
-                .map(|(i, k)| (k.as_slice(), i))
-                .collect();
-            for (i, key) in self.row_keys.iter().enumerate() {
-                let Some(bi) = base.get(key.as_slice()) else {
-                    continue;
-                };
-                let (Some(row), Some(base_row)) = (self.data.get(i), self.baseline.get(*bi)) else {
-                    continue;
-                };
-                changed += row
-                    .iter()
-                    .zip(base_row.iter())
-                    .filter(|(a, b)| a != b)
-                    .count();
+        let changed = grid_align_base(
+            &self.row_keys,
+            &self.baseline_row_keys,
+            self.data.len(),
+            self.baseline.len(),
+        )
+        .into_iter()
+        .enumerate()
+        .map(|(i, bi)| match (self.data.get(i), bi.and_then(|b| self.baseline.get(b))) {
+            (Some(row), Some(base_row)) => {
+                row.iter().zip(base_row.iter()).filter(|(a, b)| a != b).count()
             }
-        } else if self.data.len() == self.baseline.len() {
-            for (row, base_row) in self.data.iter().zip(&self.baseline) {
-                changed += row
-                    .iter()
-                    .zip(base_row.iter())
-                    .filter(|(a, b)| a != b)
-                    .count();
-            }
-        }
+            _ => 0,
+        })
+        .sum();
         let deleted = if has_key {
             self.baseline_row_keys
                 .iter()
@@ -2283,6 +2367,11 @@ struct DesignCol {
     collation: String,
     /// PG「虚拟类型」：空 / ALWAYS / BY DEFAULT（MySQL 无此概念）
     identity: String,
+    /// MySQL / MariaDB 生成列的表达式（空 = 普通列）。回写 DDL 时必须带上，
+    /// 否则建出来的表把生成列退化成普通列。
+    gen_expr: String,
+    /// 生成列的物化方式：VIRTUAL / STORED（空 = 库默认，即 VIRTUAL）
+    gen_kind: String,
 }
 
 impl Default for DesignCol {
@@ -2299,6 +2388,8 @@ impl Default for DesignCol {
             default: String::new(),
             collation: String::new(),
             identity: String::new(),
+            gen_expr: String::new(),
+            gen_kind: String::new(),
         }
     }
 }
@@ -2857,6 +2948,18 @@ pub(crate) fn read_design_meta(tg: &backend::Target, table: &str) -> Result<Desi
         }
         backend::Target::Mongo { .. } => Err("MongoDB 集合没有表设计".to_string()),
         backend::Target::Access { .. } => Err("Access 连接为只读，不支持表设计".to_string()),
+        // ClickHouse 的建表要定排序键 / 分区 / 编解码，设计器暂未接入
+        backend::Target::ClickHouse { .. } => {
+            Err("ClickHouse 表设计暂未接入，请用查询页执行 DDL".to_string())
+        }
+        // Snowflake 档只读：设计器要发 DDL，驱动会在 apply 里直接拒绝
+        backend::Target::Snowflake { .. } => {
+            Err("Snowflake 表设计暂未接入，且该档只读，请在 Snowflake 自己的客户端执行 DDL".to_string())
+        }
+        // Oracle 的建表要落表空间、列注释走独立的 COMMENT 语句，设计器暂未接入
+        backend::Target::Oracle { .. } => {
+            Err("Oracle 表设计暂未接入，请用查询页执行 DDL".to_string())
+        }
     }
 }
 
@@ -3268,10 +3371,76 @@ fn fk_action(code: &str) -> String {
     .to_string()
 }
 
+/// MariaDB 用 `json` 声明列时，原厂固定生成一条与列同名的
+/// `CHECK (json_valid(\`列\`))`；命中即说明这条检查是类型别名带的，
+/// 不该再作为独立约束回写。
+fn is_json_alias_check(name: &str, clause: &str) -> bool {
+    let norm = |s: &str| s.replace('`', "").replace(' ', "").to_ascii_lowercase();
+    // 不同 MariaDB 版本的 CHECK_CLAUSE 有的带打印补上的外层括号
+    // （`((json_valid(`c`)))`），先剥掉再比，否则别名认不出来，改这一列
+    // 会把 JSON 保证写没。
+    norm(strip_redundant_parens(clause)) == format!("json_valid({})", norm(name))
+}
+
+/// 二进制排序规则（`utf8mb4_bin` / `binary` 之类）：MariaDB 的 JSON 别名
+/// 只落在这一类 longtext 上，普通 longtext 不受影响。
+fn is_bin_collation(collation: &str) -> bool {
+    let c = collation.to_ascii_lowercase();
+    c == "binary" || c.ends_with("_bin")
+}
+
 /// MySQL / MariaDB：`information_schema` 一口气读列 / 约束 / 索引 / 表注释。
 fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<DesignMeta, String> {
     let dbl = sql_literal(db);
     let tbl = sql_literal(table);
+
+    // ── 检查约束（先读：MariaDB 的 JSON 别名要靠它判定）────────────────
+    // MySQL 8.0.16+ / 新版 MariaDB 才有该视图，旧版查不到就当没有。
+    let mut json_alias: HashSet<String> = HashSet::new();
+    let mut checks: Vec<DesignPair> = Vec::new();
+    for r in meta_rows_or_empty(
+        tg,
+        &format!(
+            "SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE \
+             FROM information_schema.TABLE_CONSTRAINTS tc \
+             JOIN information_schema.CHECK_CONSTRAINTS cc \
+               ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA \
+              AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
+             WHERE tc.TABLE_SCHEMA = '{dbl}' AND tc.TABLE_NAME = '{tbl}' \
+               AND tc.CONSTRAINT_TYPE = 'CHECK' \
+             ORDER BY tc.CONSTRAINT_NAME"
+        ),
+    ) {
+        if r.len() < 2 {
+            continue;
+        }
+        let clause = strip_redundant_parens(&r[1]).to_string();
+        // 别名自带的检查与列同名，语义由类型 json 承载；再作为独立约束回写
+        // 会撞 ERROR 1826（Duplicate CHECK constraint name）。
+        if is_json_alias_check(&r[0], &clause) {
+            json_alias.insert(r[0].clone());
+            continue;
+        }
+        checks.push(DesignPair {
+            name: r[0].clone(),
+            value: clause,
+            ..Default::default()
+        });
+    }
+
+    // 生成列表达式：老服务器缺该列时整条查询失败，按普通列处理
+    let gen_expr: HashMap<String, String> = meta_rows_or_empty(
+        tg,
+        &format!(
+            "SELECT COLUMN_NAME, COALESCE(GENERATION_EXPRESSION, '') \
+             FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = '{dbl}' AND TABLE_NAME = '{tbl}'"
+        ),
+    )
+    .into_iter()
+    .filter(|r| r.len() >= 2)
+    .map(|r| (r[0].clone(), r[1].clone()))
+    .collect();
 
     // ── 列 ──────────────────────────────────────────────────
     let col_rows = meta_rows(
@@ -3290,8 +3459,19 @@ fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<Desi
         if r.len() < 8 {
             continue;
         }
-        let (ty, len, dec) = split_column_type(&r[1]);
+        let (mut ty, len, dec) = split_column_type(&r[1]);
         let extra = r[6].to_ascii_lowercase();
+        // MariaDB 没有 JSON 类型，`json` 是 longtext + 二进制排序 +
+        // json_valid 检查的别名；三样齐全才还原成 json，否则改这一列的
+        // 任何属性都会把 JSON 保证写没。
+        if ty == "longtext" && json_alias.contains(&r[0]) && is_bin_collation(&r[5]) {
+            ty = "json".into();
+        }
+        let gen_raw = if extra.contains("generated") {
+            gen_expr.get(&r[0]).cloned().unwrap_or_default()
+        } else {
+            String::new()
+        };
         let mut default = r[3].clone();
         // ON UPDATE CURRENT_TIMESTAMP 在 EXTRA 里；模型没有独立字段，随默认值
         // 一起回写，改这一列时不丢自动更新语义。
@@ -3313,6 +3493,14 @@ fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<Desi
             default,
             collation: r[5].clone(),
             identity: String::new(),
+            gen_expr: gen_raw.trim().to_string(),
+            gen_kind: if extra.contains("stored") {
+                "STORED".into()
+            } else if extra.contains("virtual") {
+                "VIRTUAL".into()
+            } else {
+                String::new()
+            },
         });
     }
 
@@ -3413,29 +3601,8 @@ fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<Desi
         }
     }
 
-    // ── 检查约束（MySQL 8.0.16+ / 新版 MariaDB；旧版没有该视图）──
-    for r in meta_rows_or_empty(
-        tg,
-        &format!(
-            "SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE \
-             FROM information_schema.TABLE_CONSTRAINTS tc \
-             JOIN information_schema.CHECK_CONSTRAINTS cc \
-               ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA \
-              AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
-             WHERE tc.TABLE_SCHEMA = '{dbl}' AND tc.TABLE_NAME = '{tbl}' \
-               AND tc.CONSTRAINT_TYPE = 'CHECK' \
-             ORDER BY tc.CONSTRAINT_NAME"
-        ),
-    ) {
-        if r.len() < 2 {
-            continue;
-        }
-        meta.checks.push(DesignPair {
-            name: r[0].clone(),
-            value: strip_redundant_parens(&r[1]).to_string(),
-            ..Default::default()
-        });
-    }
+    // ── 检查约束（上面已随 JSON 判定读过）─────────────────────────
+    meta.checks = checks;
 
     // ── 索引（主键与唯一约束已由上面承载，不重复列出）──────────
     let idx_rows = meta_rows(
@@ -3579,6 +3746,9 @@ fn read_pg_design(tg: &backend::Target, schema: &str, table: &str) -> Result<Des
                 "d" => "BY DEFAULT".into(),
                 _ => String::new(),
             },
+            // 生成列目前只在 MySQL/MariaDB 回读，其余引擎走默认值
+            gen_expr: String::new(),
+            gen_kind: String::new(),
         });
     }
 
@@ -3812,6 +3982,8 @@ fn read_sqlite_design(tg: &backend::Target, db: &str, table: &str) -> Result<Des
             default: r[3].clone(),
             collation: String::new(),
             identity: String::new(),
+            gen_expr: String::new(),
+            gen_kind: String::new(),
         });
     }
 
@@ -4076,7 +4248,7 @@ fn design_triggers_sql(kind: mock::DbKind, table: &str, triggers: &[DesignTrigge
             continue;
         }
         match kind {
-            mock::DbKind::MySql => {
+            mock::DbKind::MySql | mock::DbKind::MariaDb => {
                 // MySQL 一个触发器只能挂一个事件，多事件按事件后缀拆成多条
                 for ev in &events {
                     let trig_name = if events.len() > 1 {
@@ -4147,7 +4319,7 @@ pub(crate) fn design_triggers_sql_at(
 ) -> Vec<String> {
     let mut out = design_triggers_sql(kind, table, triggers);
     let is_pg = matches!(kind, mock::DbKind::PostgreSql);
-    if !matches!(kind, mock::DbKind::MySql) && !schema.is_empty() {
+    if !matches!(kind, mock::DbKind::MySql | mock::DbKind::MariaDb) && !schema.is_empty() {
         for s in &mut out {
             if let Some(pos) = s.find(" ON \"") {
                 s.insert_str(pos + 5, &format!("{schema}\".\""));
@@ -4276,7 +4448,7 @@ fn design_param_blank(p: &DesignParam) -> bool {
 fn design_param_modes(kind: mock::DbKind) -> &'static [&'static str] {
     match kind {
         mock::DbKind::PostgreSql => &["IN", "OUT", "INOUT"],
-        mock::DbKind::MySql => &["IN", "OUT", "INOUT"],
+        mock::DbKind::MySql | mock::DbKind::MariaDb => &["IN", "OUT", "INOUT"],
         mock::DbKind::SqlServer => &["IN", "OUT", "OUTPUT"],
         _ => &["IN"],
     }
@@ -4920,7 +5092,7 @@ pub fn design_function_sql(
                 "CREATE OR REPLACE FUNCTION {qualified}({args})\nRETURNS {ret_ty}\nAS $fn$\n{body}\n$fn$\nLANGUAGE plpgsql;\n"
             )
         }
-        mock::DbKind::MySql => {
+        mock::DbKind::MySql | mock::DbKind::MariaDb => {
             let args = real
                 .iter()
                 .map(|p| {
@@ -4997,10 +5169,7 @@ pub fn design_function_validation(
             return Some(format!("参数「{}」的类型不能为空", p.name.trim()));
         }
         if p.mode.trim().eq_ignore_ascii_case("out")
-            && !matches!(
-                kind,
-                mock::DbKind::PostgreSql | mock::DbKind::MySql | mock::DbKind::SqlServer
-            )
+            && !matches!(kind, mock::DbKind::PostgreSql | mock::DbKind::MySql | mock::DbKind::MariaDb | mock::DbKind::SqlServer)
         {
             return Some(format!(
                 "参数「{}」的 OUT 模式不被当前方言支持",
@@ -5039,7 +5208,8 @@ fn design_full_type(c: &DesignCol) -> String {
         return String::new();
     }
     let len = c.len.trim();
-    if len.is_empty() || ty.contains('(') {
+    // JSON 不接受长度参数（网格新建行的默认长度是 255，带着它建表直接语法错）
+    if len.is_empty() || ty.contains('(') || matches!(ty.to_ascii_lowercase().as_str(), "json" | "jsonb") {
         return ty.to_string();
     }
     let dec = c.dec.trim();
@@ -5530,7 +5700,7 @@ fn design_triggers_gate(triggers: &[DesignTrigger], kind: mock::DbKind) -> Optio
         mock::DbKind::MongoDb | mock::DbKind::Redis => {
             return Some("触发器仅 MySQL / PostgreSQL / SQL Server 支持".to_string());
         }
-        mock::DbKind::MySql => {
+        mock::DbKind::MySql | mock::DbKind::MariaDb => {
             for t in &real {
                 if t.for_each.trim().starts_with('语') {
                     return Some("MySQL 触发器只能按行触发（FOR EACH ROW）".to_string());
@@ -5561,7 +5731,7 @@ fn design_triggers_validation(triggers: &[DesignTrigger], kind: mock::DbKind) ->
                     return Some(format!("触发器「{}」的函数不能为空", t.name.trim()));
                 }
             }
-            mock::DbKind::MySql | mock::DbKind::SqlServer => {
+            mock::DbKind::MySql | mock::DbKind::MariaDb | mock::DbKind::SqlServer => {
                 if t.body.trim().is_empty() {
                     return Some(format!("触发器「{}」的主体不能为空", t.name.trim()));
                 }
@@ -5588,7 +5758,7 @@ pub(crate) fn design_dirty(ds: &DesignerState) -> bool {
 /// 设计器下发脚本里的标识符引号：MySQL 反引号、SQL Server 方括号，其余双引号。
 fn design_quote(kind: mock::DbKind, n: &str) -> String {
     match kind {
-        mock::DbKind::MySql => format!("`{n}`"),
+        mock::DbKind::MySql | mock::DbKind::MariaDb => format!("`{n}`"),
         mock::DbKind::SqlServer => format!("[{}]", n.replace(']', "]]")),
         _ => format!("\"{n}\""),
     }
@@ -5597,7 +5767,7 @@ fn design_quote(kind: mock::DbKind, n: &str) -> String {
 /// 表限定名：没有模式层的引擎（MySQL / SQLite）或没带模式时只引表名。
 fn design_qualify(kind: mock::DbKind, schema: &str, table: &str) -> String {
     let t = design_quote(kind, table);
-    if schema.trim().is_empty() || matches!(kind, mock::DbKind::MySql | mock::DbKind::SQLite) {
+    if schema.trim().is_empty() || matches!(kind, mock::DbKind::MySql | mock::DbKind::MariaDb | mock::DbKind::SQLite) {
         t
     } else {
         format!("{}.{}", design_quote(kind, schema), t)
@@ -5684,7 +5854,7 @@ fn design_col_alter(
         return Ok(Vec::new());
     }
     match kind {
-        mock::DbKind::MySql => {
+        mock::DbKind::MySql | mock::DbKind::MariaDb => {
             if c.collation != b.collation {
                 return Err(format!("列「{name}」的排序规则改动还没接（MySQL）"));
             }
@@ -5790,7 +5960,7 @@ pub(crate) fn design_apply_statements(
     table: &str,
     ds: &DesignerState,
 ) -> Result<Vec<String>, String> {
-    let is_mysql = matches!(kind, mock::DbKind::MySql);
+    let is_mysql = matches!(kind, mock::DbKind::MySql | mock::DbKind::MariaDb);
     let is_pg = matches!(kind, mock::DbKind::PostgreSql);
     let is_sqlserver = matches!(kind, mock::DbKind::SqlServer);
     let q = |n: &str| design_quote(kind, n);
@@ -6102,7 +6272,7 @@ pub(crate) fn design_apply_statements(
     };
     let drop_index = |name: &str| -> String {
         match kind {
-            mock::DbKind::MySql => alter(&format!("DROP INDEX {}", q(name))),
+            mock::DbKind::MySql | mock::DbKind::MariaDb => alter(&format!("DROP INDEX {}", q(name))),
             mock::DbKind::SqlServer => format!("DROP INDEX {} ON {qual};", q(name)),
             mock::DbKind::PostgreSql if !schema.trim().is_empty() => {
                 format!("DROP INDEX {}.{};", q(schema.trim()), q(name))
@@ -6409,7 +6579,7 @@ fn design_view_statements(
                 design_view_pg_tail(&qual, &ds.options.owner, &ds.options.comment, &ds.rules);
             out.extend(split_sql_statements(&tail));
         }
-        mock::DbKind::MySql => {
+        mock::DbKind::MySql | mock::DbKind::MariaDb => {
             if ds.view_security_barrier {
                 return Err("MySQL 视图没有「安全屏障」".into());
             }
@@ -6489,7 +6659,7 @@ fn fk_schema_candidates(kind: mock::DbKind, db: &str) -> Vec<String> {
             .iter()
             .map(|s| s.to_string())
             .collect(),
-        mock::DbKind::MySql => {
+        mock::DbKind::MySql | mock::DbKind::MariaDb => {
             let mut v = vec![db.to_string()];
             v.extend(
                 ["information_schema", "mysql", "performance_schema", "sys"]
@@ -6527,6 +6697,18 @@ pub(crate) fn design_col_sql(is_mysql: bool, c: &DesignCol) -> String {
         }
     };
     let mut seg = format!("{} {}", q(c.name.trim()), design_full_type(c));
+    // 列级排序规则：读回来的文本列带显式 COLLATE（如二进制比较用的
+    // utf8mb4_bin），丢掉它会让重建出的表换成语句默认序，等值查询与 JOIN
+    // 的语义都跟着变。json 别名自带二进制序，二进制类型不接受 COLLATE。
+    let ty = c.ty.trim().to_ascii_lowercase();
+    let collate_ok = !matches!(
+        ty.as_str(),
+        "json" | "binary" | "varbinary" | "tinyblob" | "mediumblob" | "longblob" | "blob"
+    );
+    let coll = c.collation.trim();
+    if is_mysql && collate_ok && !coll.is_empty() && !coll.eq_ignore_ascii_case("default") {
+        seg.push_str(&format!(" COLLATE {}", q(coll)));
+    }
     if c.not_null {
         seg.push_str(" NOT NULL");
     }
@@ -6536,7 +6718,19 @@ pub(crate) fn design_col_sql(is_mysql: bool, c: &DesignCol) -> String {
     if !is_mysql && !c.identity.is_empty() {
         seg.push_str(&format!(" GENERATED {} AS IDENTITY", c.identity));
     }
-    if is_mysql && !c.default.is_empty() {
+    // 生成列：表达式必须跟列一起回写，否则建出来的是普通列（丢生成语义）。
+    // 原厂语法要求生成子句在 COMMENT 之前，且生成列没有默认值。
+    let generated = is_mysql && !c.gen_expr.trim().is_empty();
+    if generated {
+        seg.push_str(&format!(
+            " GENERATED ALWAYS AS ({})",
+            strip_redundant_parens(&c.gen_expr)
+        ));
+        if !c.gen_kind.trim().is_empty() {
+            seg.push_str(&format!(" {}", c.gen_kind.trim()));
+        }
+    }
+    if is_mysql && !generated && !c.default.is_empty() {
         seg.push_str(&format!(" DEFAULT {}", c.default));
     }
     if is_mysql && !c.comment.is_empty() {
@@ -6585,7 +6779,7 @@ fn design_create_sql_at(
     excludes: &[DesignExclude],
     rules: &[DesignRule],
 ) -> String {
-    let is_mysql = matches!(kind, mock::DbKind::MySql);
+    let is_mysql = matches!(kind, mock::DbKind::MySql | mock::DbKind::MariaDb);
     let is_pg = matches!(kind, mock::DbKind::PostgreSql);
     let is_sqlserver = matches!(kind, mock::DbKind::SqlServer);
     let q = |n: &str| {
@@ -6757,35 +6951,14 @@ fn design_create_sql_at(
 /// 返回指定数据库类型的常用列类型候选列表（设计器「类型」下拉用）
 fn design_type_candidates(kind: mock::DbKind) -> &'static [&'static str] {
     match kind {
-        mock::DbKind::MySql => &[
-            "int",
-            "bigint",
-            "smallint",
-            "tinyint",
-            "mediumint",
-            "decimal",
-            "float",
-            "double",
-            "varchar",
-            "char",
-            "text",
-            "tinytext",
-            "mediumtext",
-            "longtext",
-            "blob",
-            "tinyblob",
-            "mediumblob",
-            "longblob",
-            "date",
-            "time",
-            "datetime",
-            "timestamp",
-            "year",
-            "bool",
-            "boolean",
-            "json",
-            "binary",
-            "varbinary",
+        mock::DbKind::MySql | mock::DbKind::MariaDb => &[
+            "int", "bigint", "smallint", "tinyint", "mediumint",
+            "decimal", "float", "double",
+            "varchar", "char", "text", "tinytext", "mediumtext", "longtext",
+            "blob", "tinyblob", "mediumblob", "longblob",
+            "date", "time", "datetime", "timestamp", "year",
+            "bool", "boolean",
+            "json", "binary", "varbinary",
         ],
         mock::DbKind::PostgreSql => &[
             "integer",
@@ -6860,6 +7033,15 @@ fn design_type_candidates(kind: mock::DbKind) -> &'static [&'static str] {
             "binary", "objectId",
         ],
         mock::DbKind::Redis => &["string", "list", "set", "zset", "hash", "stream"],
+        // ClickHouse 类型带参数（Decimal / FixedString / DateTime64）与包装
+        // （Nullable / LowCardinality / Array），下拉只给基础名，参数自己补
+        mock::DbKind::ClickHouse => &[
+            "UInt8", "UInt16", "UInt32", "UInt64", "UInt128", "UInt256",
+            "Int8", "Int16", "Int32", "Int64", "Int128", "Int256",
+            "Float32", "Float64", "Decimal", "Bool", "String", "FixedString",
+            "UUID", "Date", "Date32", "DateTime", "DateTime64", "JSON",
+            "Array", "Map", "Tuple", "Nullable", "LowCardinality", "Enum8", "Enum16",
+        ],
         // SQLite 只有 5 个存储类（类型名随意写，亲和规则决定实际存储）
         mock::DbKind::SQLite => &["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC"],
         // Access 的设计器目前只读（连接恒只读），清单留给后续接入
@@ -6876,8 +7058,29 @@ fn design_type_candidates(kind: mock::DbKind) -> &'static [&'static str] {
             "Attachment",
             "GUID",
         ],
+        // Snowflake 整数 / 小数都归 NUMBER(p,s)，时间戳按时区语义分三种
+        mock::DbKind::Snowflake => &[
+            "NUMBER", "INT", "BIGINT", "SMALLINT", "FLOAT", "DOUBLE", "BOOLEAN",
+            "VARCHAR", "CHAR", "STRING", "BINARY",
+            "DATE", "TIME", "TIMESTAMP_LTZ", "TIMESTAMP_NTZ", "TIMESTAMP_TZ",
+            "VARIANT", "OBJECT", "ARRAY",
+        ],
+        mock::DbKind::Oracle => &[
+            "NUMBER", "INTEGER", "FLOAT", "BINARY_FLOAT", "BINARY_DOUBLE", "BOOLEAN",
+            "VARCHAR2", "NVARCHAR2", "CHAR", "NCHAR", "CLOB", "NCLOB", "BLOB",
+            "RAW", "LONG RAW", "DATE", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE",
+            "TIMESTAMP WITH LOCAL TIME ZONE", "INTERVAL YEAR TO MONTH",
+            "INTERVAL DAY TO SECOND", "XMLTYPE",
+        ],
     }
 }
+
+/// 带 PL/SQL 体（`… IS/AS BEGIN … END;`）的对象关键字。只有出现过这些词，
+/// 后面的 `BEGIN … END` 才算「体」，体内的分号不参与拆句。
+const PLSQL_BODY_WORDS: [&str; 5] = ["TRIGGER", "PROCEDURE", "FUNCTION", "PACKAGE", "TYPE"];
+
+/// `AS` / `IS` 后面跟这些词说明在描述类型形状，不是 PL/SQL 体。
+const PLSQL_SHAPE_WORDS: [&str; 5] = ["OBJECT", "TABLE", "VARRAY", "RECORD", "UNDER"];
 
 /// 按顶层分号把 SQL 脚本拆成语句（查询页逐条出结果，同 Flutter 版
 /// `splitSqlStatements`）。词法感知：单引号 / 双引号 / 反引号 / [方括号]
@@ -6893,12 +7096,21 @@ pub(crate) fn split_sql_statements(script: &str) -> Vec<String> {
     let mut quote_close: Option<char> = None;
     // 美元引号未闭合时的完整定界符（含首尾 $）
     let mut dollar_tag: Option<String> = None;
-    // `CREATE TRIGGER … BEGIN … END`：触发器体里的分号不拆语句。
-    // `saw_trigger` 在本条语句出现过 TRIGGER 关键字后置位，遇到 BEGIN
-    // 进入体；体内 CASE … END 与 BEGIN 都要配平 END，免得 CASE 的 END
-    // 提前把体收掉。
-    let mut saw_trigger = false;
-    let mut trigger_depth = 0usize;
+    // PL/SQL 体：`CREATE TRIGGER / PROCEDURE / FUNCTION / PACKAGE / TYPE …` 与
+    // 语句开头的 `BEGIN` / `DECLARE`，体里的分号属于块内部，不拆语句。四个计数
+    // 接力描述块的位置：
+    //   create_like  本条语句以 CREATE / ALTER 开头（只有对象 DDL 才带体）
+    //   in_body      本条语句进到体里了（见上面的关键字）
+    //   pending      已开「等 END 的段」但还没写 `BEGIN`：`IS` / `AS` 之后的声明段、
+    //                `DECLARE` 段、包规格里的一条条子程序声明
+    //   open         真正打开的块数（`BEGIN`、`IF … END IF`、`LOOP … END LOOP`）
+    //   case_depth   体内 `CASE … END`，它的 END 不能算收外层块
+    // 体写成字符串字面量（PG 的 `AS $$ … $$` / `AS '…'`）时不算体：那里的分号由
+    // 引号规则管，本条语句照常拆。
+    let mut create_like = false;
+    let mut in_body = false;
+    let mut pending = 0usize;
+    let mut open = 0usize;
     let mut case_depth = 0usize;
     let mut i = 0usize;
     while i < script.len() {
@@ -6945,7 +7157,7 @@ pub(crate) fn split_sql_statements(script: &str) -> Vec<String> {
             continue;
         }
         if script[i..].starts_with(';') {
-            if trigger_depth > 0 {
+            if in_body && (open > 0 || pending > 0) {
                 buf.push(';');
                 i += 1;
                 continue;
@@ -6955,8 +7167,11 @@ pub(crate) fn split_sql_statements(script: &str) -> Vec<String> {
                 out.push(s.to_string());
             }
             buf.clear();
-            saw_trigger = false;
+            in_body = false;
+            pending = 0;
+            open = 0;
             case_depth = 0;
+            create_like = false;
             i += 1;
             continue;
         }
@@ -7004,27 +7219,75 @@ pub(crate) fn split_sql_statements(script: &str) -> Vec<String> {
                 }
             }
             let word = &script[start..i];
+            let at_start = buf.trim().is_empty();
             buf.push_str(word);
-            if trigger_depth == 0 {
-                if saw_trigger && word.eq_ignore_ascii_case("begin") {
-                    trigger_depth = 1;
-                    case_depth = 0;
-                } else if word.eq_ignore_ascii_case("trigger") {
-                    saw_trigger = true;
-                }
-            } else if word.eq_ignore_ascii_case("case") {
-                case_depth += 1;
-            } else if word.eq_ignore_ascii_case("end") {
-                if case_depth > 0 {
-                    case_depth -= 1;
-                } else {
-                    trigger_depth -= 1;
-                    if trigger_depth == 0 {
-                        saw_trigger = false;
+            let upper = word.to_ascii_uppercase();
+            if upper == "END" {
+                // `END IF` / `END LOOP` / `END CASE` 关的是内层结构，收不到外层块
+                match plsql_end_modifier(&script[i..]) {
+                    Some((tail, n)) => {
+                        buf.push_str(&script[i..i + n]);
+                        i += n;
+                        if tail == "CASE" {
+                            case_depth = case_depth.saturating_sub(1);
+                        } else {
+                            open = open.saturating_sub(1);
+                        }
+                    }
+                    None => {
+                        if case_depth > 0 {
+                            case_depth -= 1;
+                        } else if open > 0 {
+                            open -= 1;
+                        } else if pending > 0 {
+                            // 没有 BEGIN 的体：包规格里的子程序声明、`CREATE TYPE … AS … END`
+                            pending -= 1;
+                        }
                     }
                 }
-            } else if word.eq_ignore_ascii_case("begin") {
-                trigger_depth += 1;
+            } else if !in_body {
+                if at_start
+                    && (upper == "BEGIN" || upper == "DECLARE")
+                    // `BEGIN TRANSACTION` / `BEGIN;` 是开事务，不是匿名块
+                    && !(upper == "BEGIN" && begin_opens_txn(&script[i..]))
+                {
+                    // 匿名块 / DECLARE 块：BEGIN 直接算打开一块，DECLARE 先进声明段等 BEGIN
+                    in_body = true;
+                    if upper == "BEGIN" {
+                        open = 1;
+                    } else {
+                        pending = 1;
+                    }
+                } else if create_like && PLSQL_BODY_WORDS.contains(&upper.as_str()) {
+                    // 体的开口由后面的 IS / AS（MySQL 触发器直接是 BEGIN）决定
+                    in_body = true;
+                } else if upper == "REPLACE" || (at_start && (upper == "CREATE" || upper == "ALTER"))
+                {
+                    create_like = true;
+                }
+            } else if upper == "BEGIN" {
+                pending = pending.saturating_sub(1);
+                open += 1;
+            } else if upper == "CASE" {
+                case_depth += 1;
+            } else if upper == "IF" || upper == "LOOP" {
+                open += 1;
+            } else if upper == "DECLARE" {
+                pending += 1;
+            } else if upper == "IS" || upper == "AS" {
+                // 体写成字符串 / 美元引号（PG 的 `AS $$ … $$`、`AS 'select 1'`），
+                // 或 `AS OBJECT` 那类类型形状——都不算 PL/SQL 体，照常用引号规则拆。
+                // 已经在块 / CASE 里时不开口：那里的 `IS` 是 `a IS NULL`、`AS` 是列
+                // 别名，算成体入口会让块永远收不上口，整段脚本糊成一条语句。
+                let rest = script[i..].trim_start();
+                if open > 0 || case_depth > 0 {
+                } else if plsql_body_is_quoted(rest) || plsql_body_is_shape(rest) {
+                    in_body = false;
+                    pending = 0;
+                    open = 0;
+                } else {
+                    pending += 1;
+                }
             }
             continue;
         }
@@ -7074,6 +7337,58 @@ fn dollar_quote_tag(s: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// `END` 后面紧跟的块修饰词（`END IF` / `END LOOP` / `END CASE`）。返回
+/// （修饰词、连同中间空白一起吃掉的字节数）——这种 END 关的是内层结构，
+/// 不能把它当成外层块的收尾。
+fn plsql_end_modifier(rest: &str) -> Option<(&'static str, usize)> {
+    let trimmed = rest.trim_start();
+    let gap = rest.len() - trimmed.len();
+    let bytes = trimmed.as_bytes();
+    for word in ["CASE", "LOOP", "IF"] {
+        let n = word.len();
+        if bytes.len() > n
+            && bytes[..n].eq_ignore_ascii_case(word.as_bytes())
+            && !bytes[n].is_ascii_alphanumeric()
+        {
+            return Some((word, gap + n));
+        }
+    }
+    None
+}
+
+/// 这个 `BEGIN` 是不是开事务，而不是匿名块的起点：转储与结构同步脚本都以
+/// `BEGIN;` 起事务，认成块起点会把后面整段脚本吞成一条语句。
+fn begin_opens_txn(rest: &str) -> bool {
+    // `BEGIN` 与下一个词之间必有空白，不先跳过就永远读成空串
+    let rest = rest.trim_start();
+    if rest.starts_with(';') {
+        return true;
+    }
+    let ident: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    matches!(
+        ident.to_ascii_uppercase().as_str(),
+        "TRANSACTION" | "WORK" | "DEFERRED" | "IMMEDIATE" | "EXCLUSIVE"
+    )
+}
+
+/// `IS` / `AS` 之后直接跟引号或美元定界 = 体是字符串字面量（PG 函数体），
+/// 里面的分号归引号规则管。
+fn plsql_body_is_quoted(rest: &str) -> bool {
+    rest.starts_with(['\'', '"', '`', '$'])
+}
+
+/// `IS` / `AS` 之后跟的是类型形状（`CREATE TYPE … AS OBJECT (…)`）而不是 PL/SQL 体。
+fn plsql_body_is_shape(rest: &str) -> bool {
+    let ident: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    PLSQL_SHAPE_WORDS.contains(&ident.to_ascii_uppercase().as_str())
 }
 
 /// mock 档判断语句是否会「出结果网格」：SELECT / WITH / SHOW 开头。
@@ -7258,12 +7573,13 @@ fn same_db_file(stored: &str, target: &str) -> bool {
 
 fn query_table_name(conn: &mock::Connection, db: &str, schema: &str, table: &str) -> String {
     let q = |name: &str| match conn.kind {
-        mock::DbKind::MySql => format!("`{}`", name.replace('`', "``")),
+        mock::DbKind::MySql | mock::DbKind::MariaDb | mock::DbKind::ClickHouse => format!("`{}`", name.replace('`', "``")),
         mock::DbKind::Access => format!("[{}]", name.replace(']', "]]")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
     };
     match conn.kind {
-        mock::DbKind::MySql => format!("{}.{}", q(db), q(table)),
+        // ClickHouse 没有模式层，限定名和 MySQL 一样是「库.表」
+        mock::DbKind::MySql | mock::DbKind::MariaDb | mock::DbKind::ClickHouse => format!("{}.{}", q(db), q(table)),
         mock::DbKind::SQLite | mock::DbKind::Access => q(table),
         _ if schema.is_empty() => q(table),
         _ => format!("{}.{}", q(schema), q(table)),
@@ -7880,9 +8196,10 @@ impl ObjectsPane {
         let app_right = app.clone();
         h_flex()
             .id(("obj", ix))
+            // Zed `ListItem`：行内左右 `px(Base06)` 6、图标 `IconSize::Medium` 16、
+            // 图标与标题 `gap_1` 4，整行铺 hover / selected 底色
             .h(px(LIST_ROW_H))
-            .pl(px(2.))
-            .pr(px(6.))
+            .px(px(ui::ROW_PAD_X))
             .gap(px(4.))
             .items_center()
             .cursor_pointer()
@@ -7925,7 +8242,7 @@ impl ObjectsPane {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
+                    .text_size(px(UI_TEXT_SIZE))
                     .text_color(fg)
                     .child(name),
             )
@@ -8524,6 +8841,12 @@ struct KvState {
     db: u8,
     /// 键名匹配（SCAN MATCH），空串 = 全部
     pattern: Entity<InputState>,
+    /// hash 字段名过滤（HSCAN MATCH）的输入框；回车才生效
+    field_filter: Entity<InputState>,
+    /// 已生效的字段过滤词；空串 = 不过滤，走 read_value 的原路径
+    field_needle: String,
+    /// 过滤态的 HSCAN 游标；None = 已扫完，非 None 时「载入更多」接着走
+    field_cursor: Option<u64>,
     /// 设置 TTL 的秒数；空 = PERSIST
     ttl: Entity<InputState>,
     /// 字符串值的编辑框；容器类型不渲染它。用代码编辑器而非
@@ -8968,6 +9291,7 @@ struct DaroApp {
     tl_aligned: bool,
     /// 界面字体族名（选项 → 常规 → 界面字体），只作用于 `Theme::font_family`。
     ui_font: String,
+    icon_theme: IconTheme,
     /// 菜单条的窗口坐标包围盒（prepaint 时刷新）：区分「按在菜单条上换菜单」
     /// 和「按在别处收起菜单条」——弹层会把触发按钮也算成「外面」。
     menu_bar_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -9137,6 +9461,8 @@ impl DaroApp {
             .and_then(|s| palette::find(&s.theme))
             .unwrap_or_else(|| palette::index_for_dark(store.as_ref().is_some_and(|s| s.dark)));
         palette::set_active(theme_ix);
+        let icon_theme = store.as_ref().map(|s| s.icon_theme).unwrap_or_default();
+        icon_theme.activate();
         let dark = palette::active().dark;
         Theme::change(
             if dark {
@@ -9357,6 +9683,7 @@ impl DaroApp {
             title_drag: false,
             tl_aligned: !cfg!(target_os = "macos"),
             ui_font,
+            icon_theme,
             menu_bar_bounds: Rc::new(Cell::new(Bounds::default())),
             #[cfg(target_os = "macos")]
             native_menu_rev: None,
@@ -9427,6 +9754,7 @@ impl DaroApp {
             version: 1,
             dark: self.dark,
             theme: palette::active().name.to_string(),
+            icon_theme: self.icon_theme,
             skipped_version: self.skipped_version.clone(),
             ui_font: self.ui_font.clone(),
             list_view: self.list_view,
@@ -9442,7 +9770,7 @@ impl DaroApp {
             conn_colors: self.conn_colors.clone(),
             expanded: self.expanded.iter().cloned().collect(),
             visited_dbs: self.visited_dbs.iter().cloned().collect(),
-            connections: self.conns.clone(),
+            connections: persistable_conns(&self.conns),
             table_layouts: self.table_layouts.clone(),
         };
         let path = store_path();
@@ -9487,10 +9815,11 @@ impl DaroApp {
             // 正文统一用设置里的界面字体（默认 Segoe UI：雅黑 UI 在 12px 下
             // 笔画偏细）；中文缺字由系统回退。
             theme.font_family = ui_font.into();
-            // 连接对话框那套经典 Windows 外观：直角、不要键盘焦点光晕，
-            // 控件外框统一成按钮那档灰。所有对话框共用这套令牌。
+            // 控件直角改回 Zed 档：`rounded_sm` = 4 给控件、`rounded_lg` = 8 给卡片
+            // 与浮层（Zed 的 elevation_2 / elevation_3 都是 rounded_lg + 1px
+            // border_variant）。不要键盘焦点光晕，聚焦靠控件自己换描边色。
             theme.radius = px(4.);
-            theme.radius_lg = px(6.);
+            theme.radius_lg = px(8.);
             theme.focus_ring = false;
             let colors = &mut theme.colors;
             colors.background = to_hsla(p.background);
@@ -9564,6 +9893,15 @@ impl DaroApp {
     pub(crate) fn set_theme(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.preview_theme(ix, cx);
         self.save();
+    }
+
+    fn set_icon_theme(&mut self, theme: IconTheme, cx: &mut Context<Self>) {
+        if self.icon_theme != theme {
+            self.icon_theme = theme;
+            theme.activate();
+            self.save();
+            cx.refresh_windows();
+        }
     }
 
     /// 「工具 ▸ 选项...」开窗时读一份当前设置。
@@ -14365,28 +14703,16 @@ impl DaroApp {
 
     /// 还没复刻的子页：权限。参考界面的权限矩阵要按库逐个对象展开，
     /// 先给一句实话。
-    fn role_placeholder_tab(&self, sub: usize, fg: Hsla, subtle: Hsla, bg: Hsla) -> AnyElement {
+    fn role_placeholder_tab(&self, sub: usize, _fg: Hsla, _subtle: Hsla, bg: Hsla) -> AnyElement {
         let name = R_SUBTABS.get(sub).copied().unwrap_or("子页");
-        v_flex()
-            .size_full()
-            .bg(bg)
-            .p(px(24.))
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(fg)
-                    .child(format!("「{name}」页还没有实现。")),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(subtle)
-                    .child("常规 / 注释 / SQL 预览已经是真的，这一页等对应截图再补。"),
-            )
-            .into_any_element()
+        // Zed `ProjectEmptyState` 那一档空态（见 ui::empty_state）
+        ui::empty_state(
+            format!("「{name}」页还没有实现。"),
+            "常规 / 注释 / SQL 预览已经是真的，这一页等对应截图再补。",
+            self.dark,
+        )
+        .bg(bg)
+        .into_any_element()
     }
 
     /// 新建表点「保存」后的承接（「表名」输入框独立窗口的回调）：
@@ -14713,8 +15039,12 @@ impl DaroApp {
             cx.notify();
             return;
         }
-        let pattern = cx
-            .new(|cx| InputState::new(window, cx).placeholder("键名匹配，如 user:*（空 = 全部）"));
+        let pattern = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("键名模糊匹配，如 site（支持 * ? 通配）")
+        });
+        let field_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("字段名模糊匹配（回车生效）")
+        });
         let ttl = cx.new(|cx| InputState::new(window, cx).placeholder("秒，空 = 持久"));
         let value_text = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
@@ -14753,6 +15083,7 @@ impl DaroApp {
             }
         })
         .detach();
+        let field_box = field_filter.clone();
         self.opened.push(OpenTab {
             conn_name: conn.name.clone(),
             db: db_name,
@@ -14774,6 +15105,9 @@ impl DaroApp {
             kstate: Some(KvState {
                 db,
                 pattern,
+                field_filter,
+                field_needle: String::new(),
+                field_cursor: None,
                 ttl,
                 value_text,
                 format: None,
@@ -14817,6 +15151,13 @@ impl DaroApp {
             tx: TxSlot(None),
         });
         let ix = self.opened.len();
+        // 字段过滤框：回车生效，与键名匹配框同口径（每敲一个字就 HSCAN 一次太吵）
+        cx.subscribe(&field_box, move |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.kv_field_filter_apply(kid, cx);
+            }
+        })
+        .detach();
         self.dock.add_tab(ix);
         self.active_tab = ix;
         cx.notify();
@@ -14901,12 +15242,14 @@ impl DaroApp {
     }
 
     /// 选中一个键并读值；force = 写回后重读（同一行不短路）。
+    /// 过滤词生效且选中的是 hash 时，值走 [`redis_driver::read_hash`] 的
+    /// HSCAN MATCH 分页路径，其余类型没有 field 概念、按原路径读。
     fn kv_select(
         &mut self,
         kid: u64,
         ix: usize,
         force: bool,
-        window: &mut Window,
+        handle: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
         let Some(t) = self.opened.iter().find(|t| t.kid == kid) else {
@@ -14925,16 +15268,24 @@ impl DaroApp {
         let (db, key) = (k.db, meta.key);
         let conn_name = conn.name.clone();
         let params = backend::redis_params(&conn);
+        let needle = k.field_needle.clone();
+        let filtered_hash = meta.rtype == "hash" && !needle.is_empty();
         if let Some(k) = Self::kv_state_mut(&mut self.opened, kid) {
             k.sel = Some(ix);
             k.value = None;
-            k.value_loading = true;
             k.value_dirty = false;
             k.note = None;
             k.note_bad = false;
+            // 过滤路径自己管 loading（kv_hash_page 里置位），这里置了会被它当成在途
+            if !filtered_hash {
+                k.value_loading = true;
+            }
         }
         cx.notify();
-        let handle = window.window_handle();
+        if filtered_hash {
+            self.kv_hash_page(kid, true, handle, cx);
+            return;
+        }
         let entity = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let res = cx
@@ -14956,6 +15307,168 @@ impl DaroApp {
             });
         })
         .detach();
+    }
+
+    /// 过滤框回车：把输入落成生效的字段过滤词，再按它重读当前选中键。
+    /// 词没变不重复读；清空回车回到不过滤的原路径（总数口径跟着回到 HLEN）。
+    fn kv_field_filter_apply(&mut self, kid: u64, cx: &mut Context<Self>) {
+        let Some(k) = self
+            .opened
+            .iter()
+            .find(|t| t.kid == kid)
+            .and_then(|t| t.kstate.as_ref())
+        else {
+            return;
+        };
+        let needle = k.field_filter.read(cx).value().trim().to_string();
+        if needle == k.field_needle {
+            return;
+        }
+        let sel = k.sel;
+        if let Some(k) = Self::kv_state_mut(&mut self.opened, kid) {
+            k.field_needle = needle;
+        }
+        // 没选中键时只记下词：选中键的一刻按它读（kv_select 里判）
+        let (Some(ix), Some(handle)) = (sel, self.win) else {
+            return;
+        };
+        self.kv_select(kid, ix, true, handle, cx);
+    }
+
+    /// 过滤态的 hash 读一页：restart = 游标归零整页替换，否则拿 `field_cursor`
+    /// 往后追加（界面「载入更多」）。未过滤的 hash 不走这里。
+    fn kv_hash_page(
+        &mut self,
+        kid: u64,
+        restart: bool,
+        handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.opened.iter().find(|t| t.kid == kid) else {
+            return;
+        };
+        let Some(conn) = self.conns.iter().find(|c| c.name == t.conn_name).cloned() else {
+            return;
+        };
+        let Some(k) = t.kstate.as_ref() else { return };
+        // 续页时上一轮没回来就别并行发；重扫是「以这次为准」，在途那页会被
+        // kv_hash_loaded 的口径校验丢掉
+        if !restart && k.value_loading {
+            return;
+        }
+        let Some(meta) = k.sel.and_then(|ix| k.keys.get(ix)).cloned() else {
+            return;
+        };
+        if meta.rtype != "hash" || k.field_needle.is_empty() {
+            return;
+        }
+        let cursor = if restart { 0 } else { k.field_cursor.unwrap_or(0) };
+        let (db, key, needle) = (k.db, meta.key, k.field_needle.clone());
+        let conn_name = conn.name.clone();
+        let params = backend::redis_params(&conn);
+        if let Some(k) = Self::kv_state_mut(&mut self.opened, kid) {
+            k.value_loading = true;
+            k.note = None;
+            k.note_bad = false;
+            if restart {
+                k.value = None;
+                k.field_cursor = Some(0);
+            }
+        }
+        cx.notify();
+        let entity = cx.entity().downgrade();
+        // 回执要按「发出去时的那把键 / 那个词」校验，读的那份只能另开一份给它
+        let (read_key, read_needle) = (key.clone(), needle.clone());
+        cx.spawn(async move |_, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    redis_driver::read_hash(
+                        &conn_name,
+                        &params,
+                        db,
+                        &read_key,
+                        &read_needle,
+                        cursor,
+                        redis_driver::VALUE_LIMIT,
+                    )
+                })
+                .await;
+            let _ = handle.update(cx, |_, _, app| {
+                let Some(ent) = entity.upgrade() else { return };
+                ent.update(app, |a, cx| {
+                    a.kv_hash_loaded(kid, key, needle, res, cx)
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// 过滤态 hash 一页的回执：`kv_select` 换来的整页替换，「载入更多」按
+    /// field 去重追加（HSCAN 在 rehash 期间可能吐出重复项）。
+    /// 键或过滤词在这页在途期间变了，这页就是过期的，丢掉不铺上去。
+    fn kv_hash_loaded(
+        &mut self,
+        kid: u64,
+        key: Vec<u8>,
+        needle: String,
+        res: Result<redis_driver::HashPage, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(k) = Self::kv_state_mut(&mut self.opened, kid) else {
+            return;
+        };
+        k.value_loading = false;
+        let current = k
+            .sel
+            .and_then(|ix| k.keys.get(ix))
+            .map(|m| m.key.clone());
+        if current.as_deref() != Some(key.as_slice()) || k.field_needle != needle {
+            return;
+        }
+        match res {
+            Ok(page) => {
+                let redis_driver::HashPage { read, next } = page;
+                k.field_cursor = next;
+                let append = k.value.is_some();
+                if append {
+                    let existing: HashSet<Vec<u8>> = k
+                        .value
+                        .iter()
+                        .flat_map(|v| v.rows.iter())
+                        .map(|r| r.field_bytes.clone())
+                        .collect();
+                    let mut added = 0usize;
+                    if let Some(v) = k.value.as_mut() {
+                        for r in read.rows {
+                            if existing.contains(&r.field_bytes) {
+                                continue;
+                            }
+                            v.rows.push(r);
+                            added += 1;
+                        }
+                        v.total = read.total;
+                        v.truncated = read.truncated;
+                    }
+                    let (loaded, total) = (
+                        k.value.as_ref().map(|v| v.rows.len()).unwrap_or(0),
+                        read.total.unwrap_or(0),
+                    );
+                    k.note = Some(format!(
+                        "已载入 {loaded} 条匹配（哈希共 {total} 字段），本轮新增 {added}"
+                    ));
+                    k.note_bad = false;
+                } else {
+                    k.value = Some(read);
+                }
+            }
+            Err(e) => {
+                k.value = None;
+                k.note = Some(e);
+                k.note_bad = true;
+            }
+        }
+        cx.notify();
     }
 
     fn kv_value_loaded(
@@ -15052,6 +15565,12 @@ impl DaroApp {
         let Some(k) = t.kstate.as_ref() else { return };
         let Some(v) = k.value.as_ref() else { return };
         if !v.truncated || (v.rtype != "string" && v.rtype != "hash") {
+            return;
+        }
+        // 过滤态的 hash 按 HSCAN 游标续页，不能按条数跳（命中数与 HLEN 不同量纲）
+        if v.rtype == "hash" && !k.field_needle.is_empty() {
+            let handle = window.window_handle();
+            self.kv_hash_page(kid, false, handle, cx);
             return;
         }
         // string 按字节偏移续读；hash 按已载入的 field 条数续读。
@@ -15564,7 +16083,7 @@ impl DaroApp {
         else {
             return;
         };
-        self.kv_select(kid, ix, true, window, cx);
+        self.kv_select(kid, ix, true, window.window_handle(), cx);
     }
 
     /// Redis 键浏览页：左键列表 + 右值面板。
@@ -15721,7 +16240,8 @@ impl DaroApp {
                 .when(selected, |s| s.bg(to_hsla(p.selection)))
                 .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.kv_select(kid, ix, false, window, cx)
+                    let handle = window.window_handle();
+                    this.kv_select(kid, ix, false, handle, cx)
                 }))
                 .child(art::icon(
                     art::Glyph::Zed(ZedIcon::Key),
@@ -16218,11 +16738,47 @@ impl DaroApp {
                     );
                 }
                 let total = v.total.unwrap_or(v.rows.len() as i64);
-                let trunc = if v.truncated {
+                // 过滤态下 HLEN 是全部字段数、不是命中数，两个数都得说清
+                let filtering = !k.field_needle.is_empty();
+                let trunc = if filtering {
+                    format!(
+                        "匹配 {} 条（哈希共 {total} 字段）{}",
+                        v.rows.len(),
+                        if v.truncated { "，未扫完" } else { "" }
+                    )
+                } else if v.truncated {
                     format!("已载入 {} 条（共 {total} 条）", v.rows.len())
                 } else {
                     format!("共 {total} 条")
                 };
+                if vrows.is_empty() {
+                    vrows.push(
+                        div()
+                            .p(px(12.))
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(if filtering {
+                                "没有匹配的字段"
+                            } else {
+                                "该哈希没有字段"
+                            })
+                            .into_any_element(),
+                    );
+                }
+                let field_bar = h_flex()
+                    .h(px(30.))
+                    .flex_none()
+                    .px(px(8.))
+                    .items_center()
+                    .bg(chrome)
+                    .border_b_1()
+                    .border_color(soft)
+                    .child(
+                        div()
+                            .w(px(240.))
+                            .flex_none()
+                            .child(ui::field_input(&k.field_filter, self.dark, window, cx)),
+                    );
                 let add_btn = h_flex()
                     .id(rid("kv/hash/add"))
                     .h(px(22.))
@@ -16264,6 +16820,7 @@ impl DaroApp {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .child(field_bar)
                     .child(
                         h_flex()
                             .h(px(26.))
@@ -16943,7 +17500,9 @@ impl DaroApp {
             focus: to_hsla(p.field_focus),
             selected: to_hsla(p.selection),
             hover: to_hsla(p.hover),
+            active: to_hsla(p.selection_focus),
             highlight: to_hsla(p.accent).opacity(0.35),
+            is_dark: self.dark,
         }
     }
 
@@ -17686,7 +18245,9 @@ impl DaroApp {
             );
             return;
         };
-        if matches!(target.kind(), DbKind::SqlServer | DbKind::MongoDb) {
+        // Oracle 的计划要两趟（EXPLAIN PLAN FOR 写 PLAN_TABLE，再由 DBMS_XPLAN
+        // 读回），单语句接口拿不到结果集，所以在入口就挡掉
+        if matches!(target.kind(), DbKind::SqlServer | DbKind::MongoDb | DbKind::Oracle) {
             prompt_dialog::open_notice(
                 self.dark,
                 "解释",
@@ -18310,7 +18871,7 @@ impl DaroApp {
         let is_mysql = self
             .conns
             .iter()
-            .any(|c| c.name == q.conn && c.kind == mock::DbKind::MySql);
+            .any(|c| c.name == q.conn && c.kind.is_mysql_flavor());
         export_result_dialog::open_export_result(
             cx.entity().clone(),
             self.dark,
@@ -18777,7 +19338,7 @@ impl DaroApp {
             .iter()
             .find(|t| t.did == did)
             .and_then(|t| self.conns.iter().find(|c| c.name == t.conn_name))
-            .is_some_and(|c| matches!(c.kind, mock::DbKind::MySql))
+            .is_some_and(|c| matches!(c.kind, mock::DbKind::MySql | mock::DbKind::MariaDb))
     }
 
     /// 索引子页：一行一个索引（名称 / 字段 / 方法 / 唯一 / 删除），底部「添加索引」。
@@ -19176,7 +19737,7 @@ impl DaroApp {
                 .conns
                 .iter()
                 .find(|c| c.name == t.conn_name)
-                .is_some_and(|c| matches!(c.kind, mock::DbKind::MySql));
+                .is_some_and(|c| matches!(c.kind, mock::DbKind::MySql | mock::DbKind::MariaDb));
             if is_mysql {
                 t.db.to_string()
             } else {
@@ -28012,7 +28573,7 @@ impl DaroApp {
                     "已保存（演示数据，不落库）"
                 };
                 if cat == 0 {
-                    design_fill_auto_index_names(conn.kind == mock::DbKind::MySql, &table, ds);
+                    design_fill_auto_index_names(conn.kind.is_mysql_flavor(), &table, ds);
                 }
                 design_align_baselines(ds);
                 ds.created = true;
@@ -28174,7 +28735,11 @@ impl DaroApp {
                 Some(e) => ds.note = Some(format!("保存失败：{e}")),
                 None => {
                     if cat == 0 {
-                        design_fill_auto_index_names(conn.kind == mock::DbKind::MySql, &table, ds);
+                        design_fill_auto_index_names(
+                            conn.kind.is_mysql_flavor(),
+                            &table,
+                            ds,
+                        );
                     }
                     design_align_baselines(ds);
                     ds.created = true;
@@ -28271,7 +28836,7 @@ impl DaroApp {
             }
             _ => tab.data.clone(),
         };
-        let is_mysql = conn.map(|c| c.kind == mock::DbKind::MySql).unwrap_or(true);
+        let is_mysql = conn.map(|c| c.kind.is_mysql_flavor()).unwrap_or(true);
         table_export_dialog::open_table_export(
             cx.entity().clone(),
             self.dark,
@@ -28324,7 +28889,7 @@ impl DaroApp {
         table_export_dialog::open_table_export(
             cx.entity().clone(),
             self.dark,
-            conn.kind == mock::DbKind::MySql,
+            conn.kind.is_mysql_flavor(),
             name.to_string(),
             columns,
             rows,
@@ -28450,7 +29015,7 @@ impl DaroApp {
         let is_mysql = self
             .conns
             .iter()
-            .any(|c| c.name == tab.conn_name && c.kind == mock::DbKind::MySql);
+            .any(|c| c.name == tab.conn_name && c.kind.is_mysql_flavor());
         export_result_dialog::open_export_result(
             cx.entity().clone(),
             self.dark,
@@ -33811,11 +34376,18 @@ impl DaroApp {
                 fg,
             ));
         }
-        h_flex()
-            .gap(px(14.))
-            .items_center()
-            .children(items)
-            .into_any_element()
+        // Zed `Breadcrumb`：条目之间夹一枚 `ChevronRight` 分隔，间距 4px
+        let muted = to_hsla(self.pal().subtle_foreground);
+        let with_seps = items.into_iter().enumerate().flat_map(|(ix, item)| {
+            let sep = (ix > 0).then(|| {
+                Icon::new(ZedIcon::ChevronRight)
+                    .with_size(px(12.))
+                    .text_color(muted)
+                    .into_any_element()
+            });
+            sep.into_iter().chain(std::iter::once(item.into_any_element()))
+        });
+        h_flex().gap(px(4.)).items_center().children(with_seps).into_any_element()
     }
 
     fn pane_icon(&self) -> art::Glyph {
@@ -33906,13 +34478,13 @@ impl DaroApp {
 
         if conn.demo {
             let rows: &[&str] = match (view, conn.kind) {
-                (ToolView::Users, DbKind::MySql) => mock::users(),
+                (ToolView::Users, DbKind::MySql | DbKind::MariaDb) => mock::users(),
                 // PG 的「用户」面板列的是集群角色（真连接查 pg_roles 同口径）
                 (ToolView::Users, DbKind::PostgreSql) => mock::pg_roles(),
                 (ToolView::Tablespace, DbKind::MySql | DbKind::PostgreSql) => {
                     mock::tablespaces(conn.kind)
                 }
-                (ToolView::Events, DbKind::MySql) => mock::events(conn.kind),
+                (ToolView::Events, DbKind::MySql | DbKind::MariaDb) => mock::events(conn.kind),
                 _ => {
                     self.tool_note = Some(tool_unsupported(view).to_string());
                     cx.notify();
@@ -34366,13 +34938,15 @@ fn tool_unsupported(view: ToolView) -> &'static str {
 /// 用户清单 MySQL 查 `mysql.user`、PostgreSQL 查 `pg_roles`。
 fn tool_sql(view: ToolView, kind: DbKind, db: &str) -> Option<String> {
     match (view, kind) {
-        (ToolView::Users, DbKind::MySql) => Some(
+        (ToolView::Users, DbKind::MySql | DbKind::MariaDb) => Some(
             "SELECT CONCAT(`User`, '@', `Host`) AS account FROM mysql.user ORDER BY `User`, `Host`"
                 .to_string(),
         ),
         (ToolView::Users, DbKind::PostgreSql) => {
             Some("SELECT rolname AS account FROM pg_roles ORDER BY rolname".to_string())
         }
+        // MariaDB 没有 `information_schema.TABLESPACES`（它只有 InnoDB 自己的
+        // INNODB_TABLESPACES，列名和语义都不同），所以表空间面板对它报「没有表空间」
         (ToolView::Tablespace, DbKind::MySql) => Some(
             "SELECT TABLESPACE_NAME AS name FROM information_schema.TABLESPACES \
              ORDER BY TABLESPACE_NAME"
@@ -34381,7 +34955,7 @@ fn tool_sql(view: ToolView, kind: DbKind, db: &str) -> Option<String> {
         (ToolView::Tablespace, DbKind::PostgreSql) => {
             Some("SELECT spcname AS name FROM pg_tablespace ORDER BY spcname".to_string())
         }
-        (ToolView::Events, DbKind::MySql) => {
+        (ToolView::Events, DbKind::MySql | DbKind::MariaDb) => {
             // 库名是用户数据，按字符串字面量转义（单引号双写）。
             let db = db.replace('\'', "''");
             Some(format!(
@@ -34416,7 +34990,7 @@ fn ribbon_tile_left(target: usize, shown: impl Fn(usize) -> bool) -> f32 {
 /// 下中文一字 12px）+ 下拉箭头的间距 4 + 箭头 8。与渲染共用同一份公式，
 /// 「其它」下拉面板的对齐才不会飘。
 fn ribbon_tile_w(ix: usize) -> f32 {
-    let text = RIBBON[ix].1.chars().count() as f32 * 12.;
+    let text = RIBBON[ix].1.chars().count() as f32 * UI_TEXT_SIZE;
     12. + 15. + 4. + text + if RIBBON[ix].4 { 12. } else { 0. }
 }
 
@@ -34799,10 +35373,10 @@ impl DaroApp {
                     // 进拖动（不能再补发 WM_NCLBUTTONDOWN：它会进元素树并被
                     // 计入 gpui 的双击计数，双击就变成两次 toggle，issue #28）。
                     .on_mouse_down(MouseButton::Left, |event, window, cx| {
-                        // issue #28：双击标题栏空白 = 最大化 / 还原切换。
-                        // gpui 把 WM_NCLBUTTONDBLCLK 也当事件派发进元素树，这里
-                        // 拦下并自己切换，否则系统的默认处理只会走到 zoom 的
-                        // 「最大化」一侧。
+                        // issue #28：双击标题栏空白 = 最大化 / 还原切换。这里是全平台
+                        // 唯一入口，同一条带上的其它监听不能再切一次。Windows 上 gpui
+                        // 把 WM_NCLBUTTONDBLCLK 也当事件派发进元素树，我们拦下并自己
+                        // 切换，否则系统的默认处理只会走到 zoom 的「最大化」一侧。
                         if event.click_count >= 2 {
                             window_drag::toggle_zoom(window);
                             cx.stop_propagation();
@@ -34817,25 +35391,24 @@ impl DaroApp {
                     // 是空操作（只有 Windows 走 WM_NCHITTEST）。两边都得自己把按下
                     // 转给 `start_window_move`。先记一笔、第一次移动再交出去——直接
                     // 按下就拖会把面包屑上的点击也吃掉。
-                    .when(cfg!(any(target_os = "macos", target_os = "linux")), |s| {
-                        s.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, window, _| {
-                                // 双击 = 最大化 / 还原（issue #28），不再进拖动
-                                if event.click_count >= 2 {
-                                    this.title_drag = false;
-                                    window_drag::toggle_zoom(window);
-                                } else {
-                                    this.title_drag = true;
-                                }
-                            }),
-                        )
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, _| this.title_drag = false),
-                        )
-                        .on_mouse_move(cx.listener(
-                            |this, _, window, _| {
+                    .when(
+                        cfg!(any(target_os = "macos", target_os = "linux")),
+                        |s| {
+                            s.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                                    // 缩放只走上面那条统一入口：同一个元素上的鼠标
+                                    // 监听会全部执行（bubble 阶段后注册的先进），这里
+                                    // 再切一次就是「双击全屏后立刻回弹」(#28 macOS)。
+                                    // 双击只把拖动标记关掉，别把缩放吞进拖动循环。
+                                    this.title_drag = event.click_count < 2;
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.title_drag = false),
+                            )
+                            .on_mouse_move(cx.listener(|this, _, window, _| {
                                 if this.title_drag {
                                     this.title_drag = false;
                                     window.start_window_move();
@@ -35250,12 +35823,17 @@ impl DaroApp {
                         }
                     }))
                     .test_support()
-                    .child(Icon::new(icon).with_size(px(15.)).text_color(if active {
-                        accent
-                    } else {
-                        ink
-                    }))
-                    .child(div().text_xs().text_color(ink).child(*label))
+                    .child(
+                        Icon::new(icon)
+                            .with_size(px(15.))
+                            .text_color(if active { accent } else { ink }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(UI_TEXT_SIZE))
+                            .text_color(ink)
+                            .child(*label),
+                    )
                     .when(*caret, |s| {
                         s.child(
                             Icon::new(ZedIcon::ChevronDown)
@@ -35736,9 +36314,9 @@ impl DaroApp {
                             .appearance(false)
                             .bordered(false)
                             .cleanable(true)
-                            // 组件默认左右各留 10px、13px 字号，树里行距紧，各压一档
+                            // 缩小输入框内边距，给树顶工具按钮留空间。
                             .px(px(2.))
-                            .text_size(px(12.)),
+                            .text_size(px(UI_TEXT_SIZE)),
                     ),
                 )
             })
@@ -35764,6 +36342,9 @@ impl DaroApp {
                     .rounded(px(3.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("筛选对象").build(window, cx)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tree_filter_open = !this.tree_filter_open;
                         cx.notify();
@@ -35788,6 +36369,10 @@ impl DaroApp {
                     .rounded(px(3.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("只显示星标连接")
+                            .build(window, cx)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.starred_only = !this.starred_only;
                         cx.notify();
@@ -35809,9 +36394,13 @@ impl DaroApp {
                     .rounded(px(3.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.locate_active_conn(window, cx)),
-                    )
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("定位到当前页签的对象")
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.locate_active_conn(window, cx)
+                    }))
                     // 参考界面树底的定位按钮：圆圈 + 十字刻度 + 中心点
                     .child(art::icon(
                         art::Glyph::Asset("REVEAL_ACTIVE_TAB"),
@@ -35830,6 +36419,10 @@ impl DaroApp {
                     .rounded(px(3.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("折叠全部")
+                            .build(window, cx)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.collapse_tree(cx)))
                     // 参考界面树底的折叠按钮：上下双箭头
                     .child(art::icon(art::Glyph::Asset("COLLAPSE_ALL"), 16., ink.muted))
@@ -35903,7 +36496,9 @@ impl DaroApp {
                             });
                         })
                         .child(
-                            Icon::new(ZedIcon::CursorIBeam)
+                            // 这行筛的是连接（只列有打开页签的连接），用全应用统一的
+                            // 「连接」字形（同 RibbonConn），不要用文本光标那种无信息的图。
+                            Icon::new(ZedIcon::Plug)
                                 .with_size(px(14.))
                                 .text_color(muted),
                         )
@@ -36040,7 +36635,7 @@ impl DaroApp {
             };
             let mut rows = vec![self.conn_row_elem(ix, base, caret_icon, Some(q), &head_ink, cx)];
             if expanded {
-                rows.extend(self.db_levels(ix, base + 12.5, Some(q), &body_ink, cx));
+                rows.extend(self.db_levels(ix, base + ui::INDENT_STEP, Some(q), &body_ink, cx));
             }
             return rows;
         }
@@ -36050,7 +36645,7 @@ impl DaroApp {
         }
         let mut parts: Vec<Vec<AnyElement>> = Vec::new();
         for dix in 0..catalog::databases(conn).len() {
-            let sub = self.filtered_db(ix, dix, base + 12.5, q, &body_ink, cx);
+            let sub = self.filtered_db(ix, dix, base + ui::INDENT_STEP, q, &body_ink, cx);
             if !sub.is_empty() {
                 parts.push(sub);
             }
@@ -36096,14 +36691,16 @@ impl DaroApp {
         let mut any = false;
         if has_schema {
             for six in 0..catalog::schemas(conn, db).len() {
-                let sub = self.filtered_schema(ix, dix, six, &db_key, db_base + 12.5, q, ink, cx);
+                let sub =
+                    self.filtered_schema(ix, dix, six, &db_key, db_base + ui::INDENT_STEP, q, ink, cx);
                 any |= !sub.is_empty();
                 parts.push(sub);
             }
         } else {
             for cix in 0..CATEGORIES.len() {
-                let (shown, rows) =
-                    self.filtered_cats(ix, dix, None, cix, &db_key, db_base + 12.5, q, ink, cx);
+                let (shown, rows) = self.filtered_cats(
+                    ix, dix, None, cix, &db_key, db_base + ui::INDENT_STEP, q, ink, cx,
+                );
                 any |= shown;
                 parts.push(rows);
             }
@@ -36159,7 +36756,7 @@ impl DaroApp {
                     dix,
                     Some(six),
                     &scoped,
-                    sch_base + 12.5,
+                    sch_base + ui::INDENT_STEP,
                     Some(q),
                     ink,
                     cx,
@@ -36170,17 +36767,8 @@ impl DaroApp {
         let mut parts: Vec<Vec<AnyElement>> = Vec::new();
         let mut any = false;
         for cix in 0..CATEGORIES.len() {
-            let (shown, rows) = self.filtered_cats(
-                ix,
-                dix,
-                Some(six),
-                cix,
-                &scoped,
-                sch_base + 12.5,
-                q,
-                ink,
-                cx,
-            );
+            let (shown, rows) =
+                self.filtered_cats(ix, dix, Some(six), cix, &scoped, sch_base + ui::INDENT_STEP, q, ink, cx);
             any |= shown;
             parts.push(rows);
         }
@@ -36234,7 +36822,7 @@ impl DaroApp {
             .unwrap_or("");
         let cat_key = node_key(parent_key, label);
         let objs = self.objects_of(conn, db, schema, cix);
-        let indent = cat_base + 12.5;
+        let indent = cat_base + ui::INDENT_STEP;
         // 分类名自己命中：整棵按普通态渲染
         if contains_ci(label, q) {
             let open = self.expanded.contains(&cat_key);
@@ -36290,17 +36878,8 @@ impl DaroApp {
                                 .enumerate()
                             {
                                 rows.push(self.col_row_elem(
-                                    ix,
-                                    dix,
-                                    six_val,
-                                    cix,
-                                    oix,
-                                    colix,
-                                    indent + 12.5,
-                                    &col.name,
-                                    Some(q),
-                                    ink,
-                                    cx,
+                                    ix, dix, six_val, cix, oix, colix, indent + ui::INDENT_STEP, &col.name,
+                                    Some(q), ink, cx,
                                 ));
                             }
                         }
@@ -36350,17 +36929,8 @@ impl DaroApp {
                             .enumerate()
                         {
                             r.push(self.col_row_elem(
-                                ix,
-                                dix,
-                                six_val,
-                                cix,
-                                oix,
-                                colix,
-                                indent + 12.5,
-                                &col.name,
-                                Some(q),
-                                ink,
-                                cx,
+                                ix, dix, six_val, cix, oix, colix, indent + ui::INDENT_STEP, &col.name,
+                                Some(q), ink, cx,
                             ));
                         }
                     }
@@ -36403,15 +36973,15 @@ impl DaroApp {
                         cix,
                         oix,
                         0,
-                        indent + 12.5,
+                        indent + ui::INDENT_STEP,
                         true,
                         Some(q),
                         ink,
                         cx,
                     ));
-                    indent + 25.
+                    indent + ui::INDENT_STEP * 2.
                 } else {
-                    indent + 12.5
+                    indent + ui::INDENT_STEP
                 };
                 for colix in hits {
                     r.push(self.col_row_elem(
@@ -36456,7 +37026,7 @@ impl DaroApp {
     /// 参考界面实测的固定层级：连接 → 数据库 →（模式）→ 分类 → 对象。
     /// `base` 是连接行自己的缩进：组内连接比分组深一级（30），
     /// 未分组连接与分组同级（17.5）——参考界面里分组只是根下的一个文件夹节点，
-    /// 以下各层全部相对 `base` 递进 12.5。
+    /// 以下各层全部相对 `base` 递进 [`ui::INDENT_STEP`] 12。
     fn conn_rows(
         &self,
         ix: usize,
@@ -36480,7 +37050,7 @@ impl DaroApp {
         let body_ink = tint.map_or(*ink, |t| ink.tinted_rows(t));
         let mut rows = vec![self.conn_row_elem(ix, base, caret_icon, q, &head_ink, cx)];
         if expanded {
-            rows.extend(self.db_levels(ix, base + 12.5, q, &body_ink, cx));
+            rows.extend(self.db_levels(ix, base + ui::INDENT_STEP, q, &body_ink, cx));
         }
         rows
     }
@@ -36544,8 +37114,7 @@ impl DaroApp {
             let db_key = node_key(&name, db);
             // 库要先「打开」才有对象：没打开的库不画三角、不渲染子树（issue #19）。
             // 「打开」和「展开」是两件事：visited_dbs 是开/关，expanded 是折叠。
-            // 演示连接没有真实库要加载，点开就能看，不受这道门约束。
-            let opened = !backend::is_real_conn(conn) || self.visited_dbs.contains(&db_key);
+            let opened = self.db_is_opened(conn, db);
             let db_open = opened && self.expanded.contains(&db_key);
             rows.push(self.db_row_elem(
                 ix,
@@ -36565,7 +37134,7 @@ impl DaroApp {
     }
 
     /// 一条库下的（模式 →）分类 → 对象 → 字段各行（普通态）。
-    /// `db_base` 是库行缩进：模式行在其下 12.5，分类行再进 12.5。
+    /// `db_base` 是库行缩进：模式行在其下 12，分类行再进 12（Zed `indent_step`）。
     #[allow(clippy::too_many_arguments)]
     fn db_children(
         &self,
@@ -36591,7 +37160,7 @@ impl DaroApp {
                     ix,
                     dix,
                     six,
-                    db_base + 12.5,
+                    db_base + ui::INDENT_STEP,
                     Some(caret(schema_open)),
                     schema,
                     q,
@@ -36606,7 +37175,7 @@ impl DaroApp {
                     dix,
                     Some(six),
                     &scoped,
-                    db_base + 25.,
+                    db_base + ui::INDENT_STEP * 2.,
                     q,
                     ink,
                     cx,
@@ -36614,7 +37183,7 @@ impl DaroApp {
             }
         } else {
             // 没有模式层的引擎用 NO_SCHEMA 占位，只走一轮，缩进不变
-            rows.extend(self.cat_levels(ix, dix, None, db_key, db_base + 12.5, q, ink, cx));
+            rows.extend(self.cat_levels(ix, dix, None, db_key, db_base + ui::INDENT_STEP, q, ink, cx));
         }
         rows
     }
@@ -36664,7 +37233,7 @@ impl DaroApp {
             if !cat_open {
                 continue;
             }
-            let indent = cat_base + 12.5;
+            let indent = cat_base + ui::INDENT_STEP;
             for (oix, obj) in objs.iter().enumerate() {
                 // 表 / 视图自己也能展开：表下面是八个分组，其它对象直接挂字段
                 let obj_key = node_key(&cat_key, obj);
@@ -36689,16 +37258,7 @@ impl DaroApp {
                         .enumerate()
                     {
                         rows.push(self.col_row_elem(
-                            ix,
-                            dix,
-                            six_val,
-                            cix,
-                            oix,
-                            colix,
-                            indent + 12.5,
-                            &col.name,
-                            q,
-                            ink,
+                            ix, dix, six_val, cix, oix, colix, indent + ui::INDENT_STEP, &col.name, q, ink,
                             cx,
                         ));
                     }
@@ -36718,6 +37278,24 @@ impl DaroApp {
         self.loading.contains(&catalog::schemas_key(&conn.name, db))
     }
 
+    /// 库有没有处在「已打开」态。演示连接没有真实库要加载，点开就能看，
+    /// 不受这道门约束（issue #19）。子树渲染和行配色共用这一个口径，
+    /// 免得演示库展开了却画成未打开的灰样。
+    fn db_is_opened(&self, conn: &Connection, db: &str) -> bool {
+        !backend::is_real_conn(conn) || self.visited_dbs.contains(&node_key(&conn.name, db))
+    }
+
+    /// #27：已打开的库整行（图标 + 文字）走主题主色，没打开的走弱化色。
+    /// 只拿正文色 / 弱化色两档灰度区分，在浅色主题里根本看不出「打开过没」，
+    /// 主色才够辨识度；跟所选主题走，换主题不用改代码。
+    fn db_row_tone(&self, conn: &Connection, db: &str, ink: &TreeInk) -> Hsla {
+        if self.db_is_opened(conn, db) {
+            to_hsla(self.pal().accent)
+        } else {
+            ink.muted
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn db_row_elem(
         &self,
@@ -36730,38 +37308,23 @@ impl DaroApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let conn = &self.conns[ix];
-        let db = catalog::databases(conn)
-            .get(dix)
-            .copied()
-            .unwrap_or_default();
-        // 演示连接点开就能看，口径与 db_levels 一致：一律算已打开
-        let opened =
-            !backend::is_real_conn(conn) || self.visited_dbs.contains(&node_key(&conn.name, db));
-        // issue #27：已打开的库整行用主题主色（图标 + 名称），未打开保持弱化色，
-        // 一眼能分清哪些库挂在树上。跟着 accent 走，换主题不改代码就跟着变。
-        let db_open_ink = to_hsla(self.pal().accent);
+        let db = catalog::databases(conn).get(dix).copied().unwrap_or_default();
+        // issue #27：已打开的库整行（图标 + 名称）走主题主色，没打开的走弱化色。
+        // 判据和子树渲染共用 db_is_opened，信息卡大图标也按同一口径着色。
+        let tone = self.db_row_tone(conn, db, ink);
         let icon = if self.db_is_loading(conn, db) {
             loading_spinner()
         } else {
-            art::icon(
-                art::Glyph::Db,
-                16.,
-                if opened { db_open_ink } else { ink.muted },
-            )
+            // 库节点走 Zed 线稿，和表 / 视图等对象同一套字形；打开态只换色不换形。
+            art::icon(art::Glyph::Db, 16., tone)
         };
+        // 文字跟着图标走，整行一个调（#27）
+        let ink = TreeInk { fg: tone, ..*ink };
         // Redis 的库是命名空间，底下没有子节点，不留折叠三角
         let caret_icon = if conn.kind == DbKind::Redis {
             None
         } else {
             caret_icon
-        };
-        let row_ink = if opened {
-            TreeInk {
-                fg: db_open_ink,
-                ..*ink
-            }
-        } else {
-            *ink
         };
         tree_row(
             rid(&format!("db/{ix}/{dix}")),
@@ -36772,7 +37335,7 @@ impl DaroApp {
             Act::Db(ix, dix),
             None,
             q,
-            &row_ink,
+            &ink,
             cx,
         )
         .test_support()
@@ -36944,7 +37507,7 @@ impl DaroApp {
                 cix,
                 oix,
                 gix,
-                indent + 12.5,
+                indent + ui::INDENT_STEP,
                 open,
                 q,
                 ink,
@@ -36965,7 +37528,7 @@ impl DaroApp {
                         cix,
                         oix,
                         colix,
-                        indent + 25.,
+                        indent + ui::INDENT_STEP * 2.,
                         &col.name,
                         q,
                         ink,
@@ -36983,7 +37546,7 @@ impl DaroApp {
                         oix,
                         gix,
                         iix,
-                        indent + 25.,
+                        indent + ui::INDENT_STEP * 2.,
                         name,
                         q,
                         ink,
@@ -37936,22 +38499,10 @@ impl DaroApp {
         let order = visible_data_order(t);
         let rows = order.len() + t.inserted.len();
         let dirty = t.dirty();
-        // 与基线对齐（改动格上色用）：优先按行身份；demo / 无行标识的表
-        // 退回同下标对齐。行数变了（删过行）就没有可比对象，不标改动格。
-        let base_of: Vec<Option<usize>> = if t.row_keys.iter().any(|k| !k.is_empty()) {
-            let mut map = std::collections::HashMap::with_capacity(t.baseline_row_keys.len());
-            for (i, k) in t.baseline_row_keys.iter().enumerate() {
-                map.insert(k.as_slice(), i);
-            }
-            t.row_keys
-                .iter()
-                .map(|k| map.get(k.as_slice()).copied())
-                .collect()
-        } else if t.data.len() == t.baseline.len() {
-            (0..t.data.len()).map(Some).collect()
-        } else {
-            vec![None; t.data.len()]
-        };
+        // 与基线对齐（改动格上色用）：优先按行身份，重复身份按出现顺序逐对；
+        // demo / 无行标识的表退回同下标对齐。行数变了（删过行）就没有可比对象，
+        // 不标改动格。
+        let base_of = grid_align_base(&t.row_keys, &t.baseline_row_keys, t.data.len(), t.baseline.len());
         // 多选区块（超过一格）不铺整行浅蓝：区块自身实心蓝就已经标出范围，
         // 再叠行底色会把矩形边界糊掉
         let multi_sel = t.sel.is_some_and(|s| {
@@ -37981,6 +38532,9 @@ impl DaroApp {
                 self.viewport_w
             }
         };
+        // 列总宽超出视口才画横向滚动条；据此决定是否给网格底部留一条轨道，
+        // 不留就会让滚动条盖住最后一行（窄表不需要留，避免底部平白空一条）。
+        let has_h_scroll = total_w > view_w;
         let (first_col, last_col, col_pad_l, col_pad_r) = visible_col_window(
             t.scroll.offset().x.as_f32().abs(),
             view_w,
@@ -38237,8 +38791,159 @@ impl DaroApp {
                             .w(px(width))
                             .h_full()
                             .flex_none()
-                            .relative()
-                            .border_r_1()
+                            .px(px(7.))
+                            .gap(px(3.))
+                            .items_center()
+                            .bg(if cur {
+                                head_cur
+                            } else if in_sel_cols {
+                                head_sel
+                            } else {
+                                paper
+                            })
+                            // 视图没有类型行，底边由它自己画；表 / 函数的底边
+                            // 交给下面的类型行，两行合成一格，中间不留分隔线
+                            .when(is_view, |s| s.border_b_1().border_color(line))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(UI_TEXT_SIZE))
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(col.name.clone()),
+                            )
+                            .when(sorted, |s| {
+                                s.child(div().flex_none().child(art::icon(
+                                    art::Glyph::Asset(if asc {
+                                        "OV_ASCENDING"
+                                    } else {
+                                        "OV_DESCENDING"
+                                    }),
+                                    11.,
+                                    to_hsla(accent),
+                                )))
+                            })
+                            .when(col_sort.is_some() && !sorted, |s| {
+                                let a2 = col_sort.unwrap();
+                                s.child(div().flex_none().child(art::icon(
+                                    art::Glyph::Asset(if a2 {
+                                        "OV_ASCENDING"
+                                    } else {
+                                        "OV_DESCENDING"
+                                    }),
+                                    11.,
+                                    to_hsla(accent),
+                                )))
+                            })
+                            .when(col_filtered, |s| {
+                                s.child(div().flex_none().child(art::icon(
+                                    art::Glyph::FilterSort,
+                                    10.,
+                                    to_hsla(accent),
+                                )))
+                            })
+                            // 悬停列的右缘「…」：排序 / 筛选快捷菜单（参考界面同款）
+                            .when(hovered, |s| {
+                                let me = me.clone();
+                                let me_open = me.clone();
+                                s.child(
+                                    div()
+                                        .id(rid(&format!("thmenu/{cix}")))
+                                        .flex_none()
+                                        .test_support()
+                                        .child(
+                                    Button::new(rid(&format!("thmenubtn/{cix}")))
+                                        .ghost()
+                                        .with_size(gpui_kit::component::Size::XSmall)
+                                        .flex_none()
+                                        .h(px(16.))
+                                        .px(px(1.))
+                                        .child(
+                                            Icon::new(ZedIcon::Ellipsis)
+                                                .with_size(px(12.))
+                                                .text_color(to_hsla(accent)),
+                                        )
+                                        .dropdown_menu(move |menu, _window, _cx| {
+                                            menu.item(grid_action_item_id(
+                                                &me,
+                                                "升序排序",
+                                                true,
+                                                Some(rid(&format!("thmi/{cix}/asc"))),
+                                                move |app, cx| {
+                                                    app.grid_menu_sort(cix, Some(true), cx)
+                                                },
+                                            ))
+                                            .item(grid_action_item_id(
+                                                &me,
+                                                "降序排序",
+                                                true,
+                                                Some(rid(&format!("thmi/{cix}/desc"))),
+                                                move |app, cx| {
+                                                    app.grid_menu_sort(cix, Some(false), cx)
+                                                },
+                                            ))
+                                            .item(grid_action_item_id(
+                                                &me,
+                                                "移除所有排序",
+                                                true,
+                                                Some(rid(&format!("thmi/{cix}/nosort"))),
+                                                move |app, cx| {
+                                                    app.grid_menu_sort(cix, None, cx)
+                                                },
+                                            ))
+                                            .separator()
+                                            .item(grid_action_item_id(
+                                                &me,
+                                                "添加筛选",
+                                                true,
+                                                Some(rid(&format!("thmi/{cix}/filter"))),
+                                                move |app, cx| {
+                                                    if let Some(tab) = app.active_data_tab_mut() {
+                                                        tab.filter.open = true;
+                                                    }
+                                                    app.filter_add_crit(cix, cx);
+                                                },
+                                            ))
+                                        })
+                                        .on_open_change({
+                                            move |open, _window, cx| {
+                                                let next = if *open { Some(dc) } else { None };
+                                                me_open.update(cx, |this, cx| {
+                                                    let Some(tab) = this.active_data_tab_mut()
+                                                    else {
+                                                        return;
+                                                    };
+                                                    if tab.head_menu == next {
+                                                        return;
+                                                    }
+                                                    tab.head_menu = next;
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                        ),
+                                )
+                            }),
+                    )
+                    .when(!is_view, |s| {
+                        s.child(
+                        h_flex()
+                            .h(px(T_HEAD_TYPE_H))
+                            .w_full()
+                            .flex_none()
+                            .px(px(7.))
+                            .gap(px(3.))
+                            .items_center()
+                            .bg(if cur {
+                                head_cur
+                            } else if in_sel_cols {
+                                head_sel
+                            } else {
+                                paper
+                            })
+                            .border_b_1()
                             .border_color(line)
                             .cursor_pointer()
                             // 按下先记「可能的重排」；没拖出阈值就在松开时按点击排序
@@ -38739,26 +39444,42 @@ impl DaroApp {
                                             .when(in_sel && !current, |s| s.bg(sel_cell))
                                             .when(current, move |s| s.bg(cur_cell))
                                             .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .max_w_full()
-                                                    .truncate()
-                                                    .text_size(px(12.))
-                                                    .text_color(if in_sel || current {
-                                                        to_hsla(0xffffff)
-                                                    } else if na {
-                                                        subtle
-                                                    } else {
-                                                        fg
-                                                    })
-                                                    .child(if na {
-                                                        "(N/A)".to_string()
-                                                    } else {
-                                                        value
-                                                    }),
-                                            )
-                                    })
-                            }),
+                                                Input::new(&input)
+                                                    .h(px(T_ROW_H - 4.))
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    // 右键交给外层应用菜单，原生菜单不弹
+                                                    .context_menu(|menu, _, _| menu)
+                                                    .text_size(px(UI_TEXT_SIZE)),
+                                            ),
+                                    )
+                            })
+                            .when(!editing, |s| {
+                                // 选区块实心中蓝 + 白字，当前格再压成深蓝反白
+                                s.when(changed && !in_sel && !current, |s| s.bg(dirty_cell))
+                                    .when(in_sel && !current, |s| s.bg(sel_cell))
+                                    .when(current, move |s| s.bg(cur_cell))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .max_w_full()
+                                            .truncate()
+                                            .text_size(px(UI_TEXT_SIZE))
+                                            .text_color(if in_sel || current {
+                                                to_hsla(0xffffff)
+                                            } else if na {
+                                                subtle
+                                            } else {
+                                                fg
+                                            })
+                                            .child(if na {
+                                                "(N/A)".to_string()
+                                            } else {
+                                                cell_display(&value)
+                                            }),
+                                    )
+                            })
+                        })
                     )
                     .when(col_pad_r > 0., |s| {
                         s.child(div().w(px(col_pad_r)).h_full().flex_none())
@@ -39119,15 +39840,10 @@ impl DaroApp {
 
             // 数据视图切换（参考界面数据页右下角两枚）：网格视图恒选中；
             // 表单视图在 Lite 是企业版功能，入口保留、点击弹「敬请期待」。
-            let (grid_glyph, form_glyph) = if self.dark {
-                ("GLYPH_GRIDVIEW_DARK", "GLYPH_FORMVIEW_DARK")
-            } else {
-                ("GLYPH_GRIDVIEW", "GLYPH_FORMVIEW")
-            };
             // 明暗两套都用主题 accent：亮色原来的淡蓝只对 One Light 成立，
             // 换成 Ayu / Gruvbox 后要跟着主题走。
             let active_border = to_hsla(p.accent);
-            let view_btn = |id: &'static str, glyph: &'static str, active: bool| {
+            let view_btn = |id: &'static str, icon: ZedIcon, active: bool| {
                 h_flex()
                     .id(rid(&format!("nav/{id}")))
                     .w(px(24.))
@@ -39143,10 +39859,12 @@ impl DaroApp {
                         to_hsla(p.chrome)
                     })
                     .when(active, move |s| s.bg(to_hsla(p.selection)))
-                    .when(!active, move |s| {
-                        s.cursor_pointer().hover(move |s| s.bg(hover))
-                    })
-                    .child(art::icon(art::Glyph::Asset(glyph), 14., subtle))
+                    .when(!active, move |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
+                    .child(art::icon(
+                        art::Glyph::Zed(icon.for_state(active)),
+                        14.,
+                        subtle,
+                    ))
                     .test_support()
             };
 
@@ -39230,11 +39948,10 @@ impl DaroApp {
                 .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(border))
                 .child(ghost("find", art::Glyph::Asset("BTN_SEARCH")))
                 .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(border))
-                .child(view_btn("grid", grid_glyph, true))
-                .child(
-                    view_btn("form", form_glyph, false)
-                        .on_click(cx.listener(|this, _, _, cx| ent_coming_soon(this.dark, cx))),
-                )
+                .child(view_btn("grid", ZedIcon::GridView, true))
+                .child(view_btn("form", ZedIcon::FormView, false).on_click(cx.listener(
+                    |this, _, _, cx| ent_coming_soon(this.dark, cx),
+                )))
         };
 
         // 取数中的加载卡片：盖在网格正中（打开表 / 翻页 / 写回后重取都走这里）。
@@ -39347,11 +40064,23 @@ impl DaroApp {
                         cx.listener(|this, _, _, cx| this.grid_header_release(cx)),
                     )
                     .child(
+                        // 不滚动的中间层：竖向滚动条覆盖层挂这里（挂 overflow_scroll
+                        // 的 inner 上会把滚动条当内容一起滚走）。用绝对定位 + 底部内缩
+                        // 拿到确定高度（有横向滚动条时给底部轨道让出 T_HBAR_H），inner
+                        // 撑满它，两者等高，竖向滚动条判溢出才准。
                         div()
-                            .id("table-grid-inner")
-                            .size_full()
-                            .overflow_scroll()
-                            .track_scroll(&t.scroll)
+                            .id("table-grid-scroll")
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .bottom(if has_h_scroll { px(T_HBAR_H) } else { px(0.) })
+                            .child(
+                                div()
+                                    .id("table-grid-inner")
+                                    .size_full()
+                                    .overflow_scroll()
+                                    .track_scroll(&t.scroll)
                             // 滚轮不再滚视图，改成一格一行地移动激活格；
                             // 当前格要出视口时才由回调带走视图。
                             .when_some(tab_ix, move |d, ix| {
@@ -39401,9 +40130,27 @@ impl DaroApp {
                             .test_support()
                             .context_menu(grid_context_menu(cx.entity().clone(), self.dark))
                             .child(grid),
+                        )
+                        // 竖向滚动条覆盖层挂在不滚动的中间层 grid-scroll 上：它与
+                        // inner 等高，判溢出用 inner 的高度，不会因底部让出横向轨道
+                        // 而误判成「不溢出」把竖向滚动条藏起来；也不能挂 inner 上，
+                        // 否则覆盖层会作为滚动内容一起被滚走。
+                        .vertical_scrollbar(&t.scroll),
                     )
-                    .vertical_scrollbar(&t.scroll)
-                    .horizontal_scrollbar(&t.scroll)
+                    // 横向滚动条单独占底部一条轨道：绝对贴在 wrap 底边，落在
+                    // grid-scroll 让出的 T_HBAR_H 里，不再压住最后一行数据。
+                    .when(has_h_scroll, |s| {
+                        s.child(
+                            div()
+                                .id("table-grid-hbar")
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(T_HBAR_H))
+                                .horizontal_scrollbar(&t.scroll),
+                        )
+                    })
                     .when_some(load_card, |s, card| s.child(card)),
             )
             .when(self.cell_viewer.open, |s| {
@@ -39460,7 +40207,7 @@ impl DaroApp {
                     .copied()
                     .unwrap_or_default()
             });
-        let is_mysql = matches!(conn.kind, mock::DbKind::MySql);
+        let is_mysql = matches!(conn.kind, mock::DbKind::MySql | mock::DbKind::MariaDb);
         let is_pg = matches!(conn.kind, mock::DbKind::PostgreSql);
         let dirty = design_dirty(ds);
         let invalid = design_validation(&ds.cols, &ds.indexes, &ds.fks, &ds.uniques, &ds.checks)
@@ -42055,7 +42802,7 @@ impl DaroApp {
             mock::DbKind::PostgreSql => {
                 "PostgreSQL：填类型生成 RETURNS <类型>；留空按 void（无返回值）处理。"
             }
-            mock::DbKind::MySql => {
+            mock::DbKind::MySql | mock::DbKind::MariaDb => {
                 "MySQL：填类型生成 CREATE FUNCTION … RETURNS <类型>；留空生成 CREATE PROCEDURE。"
             }
             mock::DbKind::SqlServer => {
@@ -42874,7 +43621,7 @@ impl DaroApp {
                     .child(art::icon(art::Glyph::PlayOutline, 16., muted))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(UI_TEXT_SIZE))
                             .text_color(fg)
                             .child(if has_selection {
                                 "运行已选择的"
@@ -42929,12 +43676,8 @@ impl DaroApp {
             .child(art::icon(art::Glyph::StopOutline, 16., muted))
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .text_color(if running {
-                        fg
-                    } else {
-                        to_hsla(p.subtle_foreground)
-                    })
+                    .text_size(px(UI_TEXT_SIZE))
+                    .text_color(if running { fg } else { to_hsla(p.subtle_foreground) })
                     .child(if stopping { "停止中…" } else { "停止" }),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -42968,7 +43711,7 @@ impl DaroApp {
             .child(art::icon(art::Glyph::ExplainPlan, 16., muted))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(UI_TEXT_SIZE))
                     .text_color(fg)
                     .child(if has_selection {
                         "解释已选择的"
@@ -43966,7 +44709,6 @@ impl DaroApp {
                 .child(
                     div()
                         .text_size(px(12.))
-                        .when(active, |s| s.font_medium())
                         .text_color(if active { fg } else { muted })
                         .child(label),
                 )
@@ -44501,65 +45243,19 @@ impl DaroApp {
                                 let current = cell == (rix, cix);
                                 let in_sel = sel.is_some_and(|s| s.contains(rix, cix));
                                 div()
-                                    .id(rid(&format!("qcell/{oi}/{rix}/{cix}")))
-                                    .w(px(col_widths[cix]))
-                                    .h_full()
-                                    .flex_none()
-                                    .px(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .when(col.numeric, |s| s.justify_end())
-                                    .border_r_1()
-                                    .border_color(line)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(
-                                            move |this, ev: &MouseDownEvent, window, cx| {
-                                                // 同数据页：先把 SQL 编辑器的焦点收回，快捷键才落到网格
-                                                window.blur(cx);
-                                                this.query_cell_press(
-                                                    qid,
-                                                    oi,
-                                                    rix,
-                                                    cix,
-                                                    ev.modifiers.shift,
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                            window.blur(cx);
-                                            this.query_cell_right_press(qid, oi, rix, cix, cx);
-                                        }),
-                                    )
-                                    // 按住左键划过：选区焦点跟手（从行首槽起拖时整行扩）
-                                    .on_mouse_move(cx.listener(
-                                        move |this, ev: &MouseMoveEvent, _, cx| {
-                                            if ev.dragging() {
-                                                this.query_cell_hover(rix, cix, cx);
-                                            }
-                                        },
-                                    ))
-                                    .test_support()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .max_w_full()
-                                            .truncate()
-                                            .text_size(px(11.5))
-                                            .when(in_sel || current, |s| {
-                                                s.text_color(to_hsla(0xffffff))
-                                            })
-                                            .when(!in_sel && !current, |s| s.text_color(fg))
-                                            .child(value),
-                                    )
-                                    .when(in_sel && !current, |s| s.bg(sel_cell))
-                                    .when(current, |s| s.bg(cur_cell))
-                            }),
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .when(in_sel || current, |s| {
+                                        s.text_color(to_hsla(0xffffff))
+                                    })
+                                    .when(!in_sel && !current, |s| s.text_color(fg))
+                                    .child(cell_display(&value)),
+                            )
+                            .when(in_sel && !current, |s| s.bg(sel_cell))
+                            .when(current, |s| s.bg(cur_cell))
+                    })
                     )
                     .when(col_pad_r > 0., |s| {
                         s.child(div().w(px(col_pad_r)).h_full().flex_none())
@@ -44862,7 +45558,7 @@ impl DaroApp {
             .id("object-action-bar")
             .role(Role::Toolbar)
             .aria_label("对象工具栏")
-            .h(px(30.))
+            .h(px(ui::TOOLBAR_H))
             .px(px(6.))
             .gap(px(1.))
             .items_center()
@@ -45890,23 +46586,38 @@ impl DaroApp {
                 .unwrap_or(Card::None),
             _ => Card::Conn,
         };
-        let (title, kind, tile_icon) = match &card {
+        let (title, kind, tile) = match &card {
             Card::None => ("", String::new(), None),
-            // 信息卡大图标跟参考界面一致，用功能区那套 FB_*（原生 64px），
-            // 按对象分类取图；之前一律贴 32px 的 OV_Table 放大，才发虚。
+            // 信息卡大图标和左侧树用同一套字形（线稿 + 主题色），不再摆旧的
+            // Navicat 位图档；只有连接卡保留引擎品牌标，树上那也是彩色的。
             Card::Obj(name) => (
                 *name,
                 self.pane_label().to_string(),
-                Some(match self.display_cat() {
-                    0 => art::Glyph::HeroTable,
-                    1 => art::Glyph::HeroView,
-                    2 => art::Glyph::HeroMatView,
-                    3 => art::Glyph::HeroFunction,
-                    _ => art::Glyph::HeroQuery,
-                }),
+                Some((
+                    match self.display_cat() {
+                        0 => art::Glyph::Table,
+                        1 => art::Glyph::View,
+                        2 => art::Glyph::MatView,
+                        3 => art::Glyph::Function,
+                        _ => art::Glyph::Query,
+                    },
+                    muted,
+                )),
             ),
-            Card::Db(name) => (*name, "数据库".to_string(), Some(art::Glyph::HeroDb)),
-            Card::Schema(name) => (*name, "模式".to_string(), Some(art::Glyph::HeroSchema)),
+            // 库卡和树上库行一个口径：开着的走主色，没开的走弱化色（#27）
+            Card::Db(name) => (
+                *name,
+                "数据库".to_string(),
+                Some((
+                    art::Glyph::Db,
+                    if self.db_is_opened(conn, name) {
+                        accent
+                    } else {
+                        muted
+                    },
+                )),
+            ),
+            Card::Schema(name) => (*name, "模式".to_string(), Some((art::Glyph::Schema, muted))),
             Card::Conn => (
                 conn.name.as_str(),
                 if conn.kind == DbKind::PostgreSql {
@@ -45915,7 +46626,7 @@ impl DaroApp {
                     conn.kind.label()
                 }
                 .to_string(),
-                Some(art::Glyph::HeroEngine(conn.kind)),
+                Some((art::Glyph::Conn(conn.kind), muted)),
             ),
             // 参考参考界面：虚拟组的信息卡只有文件夹大图标、名称与对象数
             Card::Group(name) => (
@@ -45924,7 +46635,7 @@ impl DaroApp {
                     "虚拟组（{} 对象）",
                     self.conns.iter().filter(|c| c.group == *name).count()
                 ),
-                Some(art::Glyph::HeroFolder),
+                Some((art::Glyph::Folder, muted)),
             ),
         };
 
@@ -46086,10 +46797,11 @@ impl DaroApp {
                     h_flex()
                         .gap(px(14.))
                         .items_start()
-                        .child(match tile_icon {
-                            // 信息卡大图标与参考同档：64 逻辑像素（200% DPI 下正好对应 128px 素材档）
-                            Some(glyph) => art::art(glyph, 64.),
-                            None => art::art(art::Glyph::HeroDb, 64.),
+                        .child(match tile {
+                            // 信息卡大图标 64 逻辑像素（200% DPI 下正好对应 128px 素材档），
+                            // 字形与左侧树一致
+                            Some((glyph, tint)) => art::icon(glyph, 64., tint),
+                            None => art::icon(art::Glyph::Db, 64., muted),
                         })
                         .child(
                             v_flex()
@@ -46681,15 +47393,18 @@ impl DaroApp {
             .then(|| self.pane_note.clone())
             .flatten();
 
+        // Zed `StatusBar`：整条吃 `p(Base04)` 4、左右两群之间 `gap(Base08)` 8，
+        // 底色 status_bar_background，不画上边框；条目本身是 ghost 控件（悬停才
+        // 出底色），所以不再切 Navicat 那种 12px 定宽格子 + 通高竖线。
         h_flex()
             .id("status-bar")
-            .role(Role::Status)
+            .role(Role::Toolbar)
             .aria_label("状态栏")
             .h(px(STATUS_BAR_H))
             .items_center()
+            .px(px(STATUS_PAD_X))
+            .gap(px(STATUS_GAP))
             .bg(bg)
-            .border_t_1()
-            .border_color(border)
             .child(
                 div()
                     .id("status-left")
@@ -46698,25 +47413,27 @@ impl DaroApp {
                     // 与侧栏同宽的一格不跟着内容挤压，否则宽 SQL 会把它的
                     // 分隔线推到窗口最左边（issue #26）
                     .flex_shrink_0()
-                    .px(px(12.))
                     .child(match designer {
                         Some((ncols, _)) => div()
                             .truncate()
-                            .text_xs()
+                            .text_size(px(UI_TEXT_SIZE))
                             .text_color(fg)
                             .child(format!("字段数: {ncols}")),
                         // 数据页签的取数 SQL 不在这一格：参考界面此格留空，
                         // SQL 从主内容区那段开始（见下面的 has_sql 分支）
                         None if note.is_some() => div()
                             .truncate()
-                            .text_xs()
+                            .text_size(px(UI_TEXT_SIZE))
                             .text_color(fg)
                             .child(note.unwrap_or_default()),
                         None if has_sql => div(),
-                        None => div().truncate().text_xs().text_color(fg).child(status),
+                        None => div()
+                            .truncate()
+                            .text_size(px(UI_TEXT_SIZE))
+                            .text_color(fg)
+                            .child(status),
                     }),
             )
-            .child(div().w(px(1.)).h_full().bg(border))
             .when_some(designer.and_then(|(_, e)| e), |s, (label, n)| {
                 s.child(
                     h_flex()
@@ -46724,11 +47441,11 @@ impl DaroApp {
                         // 同 SQL 段口径：计数文案再长也不把右侧控件挤出窗口
                         .min_w_0()
                         .overflow_hidden()
-                        .px(px(12.))
                         .items_center()
+                        .gap(px(STATUS_INNER_GAP))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(UI_TEXT_SIZE))
                                 .text_color(fg)
                                 .child(format!("{label}: {n}")),
                         ),
@@ -46745,71 +47462,72 @@ impl DaroApp {
                         // 同 SQL 段口径：面包屑再长也不把右侧控件挤出窗口
                         .min_w_0()
                         .overflow_hidden()
-                        .px(px(12.))
-                        .gap(px(14.))
+                        .gap(px(STATUS_INNER_GAP))
                         .items_center()
                         .child(self.breadcrumb_items(fg)),
                 )
             })
-            .when(designer.is_none() && has_sql, {
-                let sql_text = sql.clone();
-                move |s| {
-                    s.child(
-                        h_flex()
-                            .flex_1()
-                            // 窄窗口保护：SQL 段整体可收缩到 0，长取数语句不再把记录
-                            // 徽章与右侧控件挤出窗口（issue #26）
-                            .min_w_0()
-                            .overflow_hidden()
-                            .items_center()
-                            .child(
-                                div()
-                                    .id("status-sql")
-                                    .test_support()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .px(px(12.))
-                                    .text_xs()
-                                    .text_color(fg)
-                                    .child(sql),
-                            )
-                            // issue #26 反馈：SQL 大半被裁掉，光显示没有意义——补一个
-                            // 复制按钮，点一下拿完整取数语句（参考 Navicat 底栏同款）。
-                            .child(
-                                div()
-                                    .id("status-sql-copy")
-                                    .test_support()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .px(px(6.))
-                                    .cursor_pointer()
-                                    .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new("复制 SQL")
-                                            .build(window, cx)
-                                    })
-                                    .hover(|s| s.text_color(fg))
-                                    .child(art::icon(art::Glyph::Zed(ZedIcon::Copy), 13., muted))
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            sql_text.clone(),
-                                        ));
-                                    }),
-                            )
-                            .child(div().w(px(1.)).h_full().bg(border))
-                            .child(
-                                div()
-                                    .id("status-rec")
-                                    .test_support()
-                                    .flex_shrink_0()
-                                    .px(px(12.))
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(recinfo),
-                            ),
-                    )
-                }
+            .when(designer.is_none() && has_sql, |s| {
+                let hover = to_hsla(p.hover);
+                let copy_sql = sql.clone();
+                s.child(
+                    h_flex()
+                        .flex_1()
+                        // 窄窗口保护：SQL 段整体可收缩到 0，长取数语句不再把记录
+                        // 徽章与右侧控件挤出窗口（issue #26）
+                        .min_w_0()
+                        .overflow_hidden()
+                        .items_center()
+                        .gap(px(STATUS_GAP))
+                        .child(
+                            div()
+                                .id("status-sql")
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(UI_TEXT_SIZE))
+                                .text_color(fg)
+                                .child(sql),
+                        )
+                        // 取数 SQL 常被截断，抄一份到剪贴板才够用（状态栏同款 22px 命中位）
+                        .child(
+                            div()
+                                .id("status-sql-copy")
+                                .flex_none()
+                                .size(px(22.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("复制取数 SQL")
+                                        .build(window, cx)
+                                })
+                                .test_support()
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        copy_sql.clone(),
+                                    ));
+                                }))
+                                .child(art::icon(
+                                    art::Glyph::Zed(ZedIcon::Copy),
+                                    14.,
+                                    muted,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("status-rec")
+                                .test_support()
+                                .flex_none()
+                                .text_size(px(UI_TEXT_SIZE))
+                                .text_color(muted)
+                                .child(recinfo),
+                        ),
+                )
             })
             .child(
                 h_flex()
@@ -46817,33 +47535,27 @@ impl DaroApp {
                     .flex_shrink_0()
                     .items_center()
                     .h_full()
-                    .pr(px(8.))
-                    .child(div().w(px(1.)).h(px(14.)).bg(border).mr(px(4.)))
+                    .gap(px(STATUS_INNER_GAP))
+                    .child(divider_v(border))
                     .child(
                         h_flex()
                             .items_center()
                             .h_full()
-                            .gap(px(2.))
+                            .gap(px(STATUS_INNER_GAP))
                             .child(status_toggle(
                                 "view-grid",
-                                art::Glyph::Asset(if self.dark {
-                                    "GLYPH_LISTVIEW_DARK"
-                                } else {
-                                    "GLYPH_LISTVIEW"
-                                }),
+                                ZedIcon::GridView,
                                 !self.list_view,
+                                "表格视图",
                                 p,
                                 cx,
                                 ViewAct::Grid,
                             ))
                             .child(status_toggle(
                                 "view-list",
-                                art::Glyph::Asset(if self.dark {
-                                    "GLYPH_DETAILVIEW_DARK"
-                                } else {
-                                    "GLYPH_DETAILVIEW"
-                                }),
+                                ZedIcon::ListView,
                                 self.list_view,
+                                "列表视图",
                                 p,
                                 cx,
                                 ViewAct::List,
@@ -46852,43 +47564,34 @@ impl DaroApp {
                             // 这里同样接通入口，点击弹「敬请期待」
                             .child(status_toggle(
                                 "view-detail",
-                                art::Glyph::Asset(if self.dark {
-                                    "GLYPH_GRIDVIEW_DARK"
-                                } else {
-                                    "GLYPH_GRIDVIEW"
-                                }),
+                                ZedIcon::DetailView,
                                 false,
+                                "详细信息视图（企业版）",
                                 p,
                                 cx,
                                 ViewAct::Detail,
                             )),
                     )
-                    .child(div().w(px(1.)).h(px(14.)).bg(border).mx(px(4.)))
+                    .child(divider_v(border))
                     .child(
                         h_flex()
                             .items_center()
                             .h_full()
-                            .gap(px(2.))
+                            .gap(px(STATUS_INNER_GAP))
                             .child(status_toggle(
                                 "view-tree",
-                                art::Glyph::Asset(if self.dark {
-                                    "GLYPH_LEFTPANEL_DARK"
-                                } else {
-                                    "GLYPH_LEFTPANEL"
-                                }),
+                                ZedIcon::LeftPanel,
                                 self.show_tree,
+                                "显示 / 隐藏对象树",
                                 p,
                                 cx,
                                 ViewAct::Tree,
                             ))
                             .child(status_toggle(
                                 "view-info",
-                                art::Glyph::Asset(if self.dark {
-                                    "GLYPH_RIGHTPANEL_DARK"
-                                } else {
-                                    "GLYPH_RIGHTPANEL"
-                                }),
+                                ZedIcon::RightPanel,
                                 self.show_info,
+                                "显示 / 隐藏信息窗格",
                                 p,
                                 cx,
                                 ViewAct::Info,
@@ -46900,9 +47603,8 @@ impl DaroApp {
                         div()
                             .id("status-version")
                             .test_support()
-                            .text_xs()
+                            .text_size(px(UI_TEXT_SIZE))
                             .text_color(muted)
-                            .pl(px(8.))
                             .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
                     ),
             )
@@ -47057,9 +47759,11 @@ fn tree_row(
     };
     h_flex()
         .id(row_id)
+        // Zed `ListItem`（project panel 档）：整行铺底不带 inset，行内 `px(Base06)` 6、
+        // 图标与标题 `gap_1` 4，每深一档缩进 [`ui::INDENT_STEP`] 12
         .h(px(ROW_H))
         .pl(px(indent))
-        .pr(px(8.))
+        .pr(px(ui::ROW_PAD_X))
         .gap(px(4.))
         .items_center()
         .cursor_pointer()
@@ -47160,12 +47864,16 @@ fn tree_row(
             }),
         )
         .child({
+            // Zed `Disclosure` = `IconButton` + `IconSize::Small` 14 的
+            // ChevronRight / ChevronDown，`Color::Muted`；方档位给到 16
             let cell = div()
-                .w(px(11.))
+                .w(px(16.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .when_some(caret_icon, |s, c| s.child(art::icon(c, 10., muted)));
+                .when_some(caret_icon, |s, c| {
+                    s.child(art::icon(c, ui::CONTROL_ICON, muted))
+                });
             match caret_action {
                 Some(a) => cell
                     .id(caret_id)
@@ -47217,7 +47925,7 @@ fn tree_row(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
+                    .text_size(px(UI_TEXT_SIZE))
                     .text_color(fg)
                     .child(highlighted_label(label, range, ink.hl))
                     .into_any_element(),
@@ -47227,7 +47935,7 @@ fn tree_row(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
+                    .text_size(px(UI_TEXT_SIZE))
                     .text_color(fg)
                     .child(label.to_string())
                     .into_any_element(),
@@ -48179,6 +48887,7 @@ fn view_bar_menu(
     let me_theme = me.clone();
     let me_picker = me.clone();
     menu.submenu("显示", window, cx, move |sub, window, cx| {
+        let me_icons = me.clone();
         let (me_grid, me_list, me_theme, me_picker) = (
             me_grid.clone(),
             me_list.clone(),
@@ -48224,12 +48933,13 @@ fn view_bar_menu(
             .item(PopupMenuItem::new("切换主题").on_click(move |_, _, cx| {
                 me_theme.update(cx, |this, cx| this.toggle_theme(cx));
             }))
-            .item(
-                PopupMenuItem::new("选择主题...").on_click(move |_, window, cx| {
-                    let dark = me_picker.read(cx).dark;
-                    theme_dialog::open_theme_dialog(me_picker.clone(), dark, window, cx);
-                }),
-            )
+            .item(PopupMenuItem::new("选择主题...").on_click(move |_, window, cx| {
+                let dark = me_picker.read(cx).dark;
+                theme_dialog::open_theme_dialog(me_picker.clone(), dark, window, cx);
+            }))
+            .submenu("图标主题", window, cx, move |sub, _, cx| {
+                icon_theme_submenu(sub, &me_icons, cx)
+            })
     })
 }
 
@@ -48443,8 +49153,7 @@ fn tools_bar_menu(
         .item(PopupMenuItem::new("选项...").action(Box::new(OpenOptions)))
 }
 
-/// 标题栏右上角「应用菜单」：只放真入口。目前是设置、主题、扩展与面板布局四组，
-/// 快捷键 / 图标主题等功能落地再往里加，不先挂灰行。
+/// 标题栏右上角「应用菜单」。
 fn app_menu(
     me: Entity<DaroApp>,
     show_tree: bool,
@@ -48454,6 +49163,7 @@ fn app_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let me_theme = me.clone();
+    let me_icons = me.clone();
     menu.item(PopupMenuItem::new("设置...").action(Box::new(OpenOptions)))
         // 右上角直接开主题清单，和「查看 ▸ 显示 ▸ 选择主题...」同一个窗
         .item(
@@ -48463,10 +49173,31 @@ fn app_menu(
             }),
         )
         .item(PopupMenuItem::new("扩展...").action(Box::new(OpenExtensions)))
+        .submenu("图标主题", window, cx, move |sub, _, cx| {
+            icon_theme_submenu(sub, &me_icons, cx)
+        })
         .separator()
         .submenu("面板布局", window, cx, move |sub, _, _| {
             panel_layout_submenu(me.clone(), show_tree, show_info, sub)
         })
+}
+
+fn icon_theme_submenu(menu: PopupMenu, app: &Entity<DaroApp>, cx: &App) -> PopupMenu {
+    let selected = app.read(cx).icon_theme;
+    IconTheme::ALL.into_iter().fold(
+        menu.check_side(gpui_kit::component::Side::Right),
+        |menu, theme| {
+            let app = app.clone();
+            menu.item(
+                PopupMenuItem::new(theme.label())
+                    .icon(Icon::new(ZedIcon::Table).path(ZedIcon::Table.path_for(theme)))
+                    .checked(theme == selected)
+                    .on_click(move |_, _, cx| {
+                        app.update(cx, |app, cx| app.set_icon_theme(theme, cx));
+                    }),
+            )
+        },
+    )
 }
 
 /// 「面板布局 ▸」：两块常驻窗格的显隐与宽度复位，状态与「查看」菜单、
@@ -49100,8 +49831,7 @@ fn designer_context_menu(
     }
 }
 
-/// 菜单项。用 ElementItem 是为了占住原生菜单左侧的图标槽，让所有菜单文字
-/// 落在同一条竖线上。
+/// 菜单项。自绘行没有图标槽时由菜单按档位补位，文字和普通项对齐。
 fn mi(label: impl Into<SharedString>) -> PopupMenuItem {
     mi_with_id(label, None)
 }
@@ -49111,12 +49841,7 @@ fn mi(label: impl Into<SharedString>) -> PopupMenuItem {
 fn mi_with_id(label: impl Into<SharedString>, test_id: Option<ElementId>) -> PopupMenuItem {
     let label: SharedString = label.into();
     PopupMenuItem::element(move |_, _| {
-        let row = h_flex()
-            .items_center()
-            .gap(px(4.))
-            // 原生项文字从 24px 起，自绘行只有 4px 边距，补住空出来的图标槽。
-            .child(div().w(px(16.)))
-            .child(div().child(label.clone()));
+        let row = h_flex().items_center().gap(px(4.)).child(div().child(label.clone()));
         match test_id.clone() {
             Some(id) => row
                 .id(id)
@@ -49176,8 +49901,10 @@ fn db_cli_command(conn: &mock::Connection) -> Option<String> {
             }
             Some(format!("sqlite3 \"{db}\""))
         }
-        MySql => {
-            let mut s = format!("mysql -h {host} -P {port}");
+        MySql | MariaDb => {
+            // MariaDB 自带的客户端叫 `mariadb`（10.5 起），MySQL 才是 `mysql`
+            let cli = if conn.kind == MariaDb { "mariadb" } else { "mysql" };
+            let mut s = format!("{cli} -h {host} -P {port}");
             if !conn.user.is_empty() {
                 s.push_str(&format!(" -u {}", conn.user));
             }
@@ -49223,6 +49950,42 @@ fn db_cli_command(conn: &mock::Connection) -> Option<String> {
                 s.push_str(&format!(" -a {}", conn.password));
             }
             Some(s)
+        }
+        // ClickHouse 连接里存的是 HTTP 口（8123），原生 clickhouse-client 走
+        // 9000，端口不能照搬——留给客户端自己的默认口，只带主机 / 用户 / 库
+        ClickHouse => {
+            let mut s = format!("clickhouse-client --host {host}");
+            if !conn.user.is_empty() {
+                s.push_str(&format!(" --user {}", conn.user));
+            }
+            if !db.is_empty() {
+                s.push_str(&format!(" --database {db}"));
+            }
+            s.push_str(" --password"); // 裸 --password 即交互式提示
+            Some(s)
+        }
+        // Snowflake 没有端口概念（恒 443），官方客户端 snowsql 只认账号标识符
+        Snowflake => {
+            let mut s = format!("snowsql -a {host}");
+            if !conn.user.is_empty() {
+                s.push_str(&format!(" -u {}", conn.user));
+            }
+            if !db.is_empty() {
+                s.push_str(&format!(" -d {db}"));
+            }
+            Some(s)
+        }
+        // 服务名存在「初始数据库」栏；`/@` 让 sqlplus 自己提示口令，不落命令行
+        Oracle => {
+            if conn.user.is_empty() {
+                return Some("sqlplus".to_string());
+            }
+            let conn_str = if db.is_empty() {
+                format!("//{host}:{port}")
+            } else {
+                format!("//{host}:{port}/{db}")
+            };
+            Some(format!("sqlplus {}/@{conn_str}", conn.user))
         }
         Access => None,
     }
@@ -50555,22 +51318,29 @@ fn source_row(
 
 fn breadcrumb(glyph: impl Into<art::Glyph>, tint: u32, label: &str, fg: Hsla) -> impl IntoElement {
     h_flex()
-        .gap(px(5.))
+        .gap(px(4.))
         .items_center()
         .child(art::icon(glyph.into(), 14., to_hsla(tint)))
-        .child(div().text_xs().text_color(fg).child(label.to_string()))
+        .child(
+            div()
+                .text_size(px(UI_TEXT_SIZE))
+                .text_color(fg)
+                .child(label.to_string()),
+        )
 }
 
 fn status_toggle(
     id: &'static str,
-    glyph: art::Glyph,
+    icon: ZedIcon,
     active: bool,
+    tip: &'static str,
     p: Palette,
     cx: &mut Context<DaroApp>,
     act: ViewAct,
 ) -> impl IntoElement {
-    let (hover, active_bg) = (to_hsla(p.hover), to_hsla(p.selection));
-    // Zed 状态栏按钮：无描边，选中只铺一层 selection 底
+    let hover = to_hsla(p.hover);
+    // Zed 状态栏按钮：选中不换底色，换成内部填充更实的同几何图，未选中才给 hover 反馈。
+    let shown = icon.for_state(active);
     h_flex()
         .id(id)
         .size(px(22.))
@@ -50578,8 +51348,10 @@ fn status_toggle(
         .justify_center()
         .rounded(px(4.))
         .cursor_pointer()
-        .when(active, move |s| s.bg(active_bg))
         .when(!active, move |s| s.hover(move |s| s.bg(hover)))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+        })
         .test_support()
         .on_click(cx.listener(move |this, _, _, cx| {
             match act {
@@ -50599,7 +51371,11 @@ fn status_toggle(
             this.save();
             cx.notify();
         }))
-        .child(art::icon(glyph, 14., to_hsla(p.subtle_foreground)))
+        .child(art::icon(
+            art::Glyph::Zed(shown),
+            14.,
+            to_hsla(if active { p.foreground } else { p.subtle_foreground }),
+        ))
 }
 
 // ── 设计器 headless 测试 ─────────────────────────────────────────────
@@ -51621,6 +52397,9 @@ mod designer_tests {
                 group: "开发环境".to_string(),
                 connected: false,
                 demo: true,
+                snowflake: None,
+                oracle: None,
+                save_password: true,
             }];
             a.groups = vec!["开发环境".to_string()];
             a.show_info = true;
@@ -51658,6 +52437,9 @@ mod designer_tests {
                     group: String::new(),
                     connected: true,
                     demo: true,
+                    snowflake: None,
+                    oracle: None,
+                    save_password: true,
                 },
                 mock::Connection {
                     name: "分类卡 PG".to_string(),
@@ -51670,6 +52452,9 @@ mod designer_tests {
                     group: String::new(),
                     connected: true,
                     demo: true,
+                    snowflake: None,
+                    oracle: None,
+                    save_password: true,
                 },
             ];
             a.groups.clear();
@@ -54063,6 +54848,22 @@ mod designer_tests {
         assert_eq!(dollar_quote_tag("$fn$"), Some("$fn$".into()));
         assert_eq!(dollar_quote_tag("$fn"), None);
 
+        // 事务开头不是块起点：`BEGIN;` / `BEGIN TRANSACTION;` 之后的分号照旧拆句，
+        // 否则整段转储会糊成一条语句，只有第一条能执行。
+        assert_eq!(
+            split_sql_statements("BEGIN TRANSACTION; CREATE TABLE t (a INT); COMMIT;"),
+            vec![
+                "BEGIN TRANSACTION".to_string(),
+                "CREATE TABLE t (a INT)".to_string(),
+                "COMMIT".to_string()
+            ]
+        );
+        assert_eq!(
+            split_sql_statements("BEGIN;
+DROP TABLE t;
+COMMIT;"),
+            vec!["BEGIN".to_string(), "DROP TABLE t".to_string(), "COMMIT".to_string()]
+        );
         // 触发器体：BEGIN … END 之间的分号属于同一条语句
         let trig = "CREATE TRIGGER t AFTER INSERT ON m BEGIN UPDATE m SET a = 1 WHERE a > 0; END; SELECT 2";
         let parts = split_sql_statements(trig);
@@ -54075,6 +54876,39 @@ mod designer_tests {
         let parts = split_sql_statements(cases);
         assert_eq!(parts.len(), 2, "{parts:?}");
         assert!(parts[0].ends_with("END"), "{:?}", parts[0]);
+
+        // Oracle 风格的过程体：声明段、体内、IF / LOOP 的分号全都不拆句
+        let proc = "CREATE OR REPLACE PROCEDURE daro.p1 (p IN OUT NUMBER) IS x NUMBER; \
+                    BEGIN x := p + 1; FOR i IN 1..3 LOOP x := x + i; END LOOP; \
+                    IF x > 9 THEN x := 0; END IF; p := x; END; SELECT 2";
+        let parts = split_sql_statements(proc);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(parts[0].ends_with("END"), "{:?}", parts[0]);
+        assert_eq!(parts[1], "SELECT 2");
+        // 匿名块没有对象关键字，靠语句开头的 BEGIN / DECLARE 认
+        assert_eq!(
+            split_sql_statements("DECLARE x NUMBER; BEGIN x := 1; END; SELECT 2"),
+            vec!["DECLARE x NUMBER; BEGIN x := 1; END", "SELECT 2"]
+        );
+        assert_eq!(
+            split_sql_statements("BEGIN BEGIN NULL; END; END; SELECT 2"),
+            vec!["BEGIN BEGIN NULL; END; END", "SELECT 2"]
+        );
+        // 包规格里没有 BEGIN，END 之前每条子程序声明的分号都得留下
+        let pkg = "CREATE PACKAGE daro.pkg AS PROCEDURE a; FUNCTION b RETURN NUMBER; END; SELECT 1";
+        let parts = split_sql_statements(pkg);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(parts[0].contains("PROCEDURE a;"), "{:?}", parts[0]);
+        // `AS OBJECT` 是类型形状不是体，照常拆
+        assert_eq!(
+            split_sql_statements("CREATE TYPE t_obj AS OBJECT (a NUMBER); SELECT 2"),
+            vec!["CREATE TYPE t_obj AS OBJECT (a NUMBER)", "SELECT 2"]
+        );
+        // DROP PROCEDURE 没有体，不能被块状态拖住
+        assert_eq!(
+            split_sql_statements("DROP PROCEDURE IF EXISTS daro.p1; SELECT 2"),
+            vec!["DROP PROCEDURE IF EXISTS daro.p1", "SELECT 2"]
+        );
 
         // 结构变更判定：只有 DDL / ATTACH 等才需要重查目录
         assert!(stmt_may_change_schema("create table t (a int)"));
@@ -56366,6 +57200,84 @@ mod designer_tests {
         assert_eq!(grid_drop_slot(&[100., 60., 80.], 2, -130.), 0);
     }
 
+    /// 带换行的值不许撑破行高：显示层折成可见的 \n / \t，且结果里不能再有真换行。
+    #[test]
+    fn cell_display_collapses_line_breaks() {
+        assert_eq!(cell_display("普通值"), "普通值");
+        assert_eq!(cell_display("a\nb"), "a\\nb");
+        assert_eq!(cell_display("a\r\nb"), "a\\nb", "CRLF 只折一个");
+        assert_eq!(cell_display("a\tb"), "a\\tb");
+        assert!(
+            !cell_display("{\n    \"msgid\": 0\n}").contains('\n'),
+            "显示串里残留真换行就会撑破行"
+        );
+    }
+
+    /// 行身份重复时不许把多行全压到同一条基线：按出现顺序逐对，配不上就不上色。
+    #[test]
+    fn grid_align_base_pairs_duplicate_keys_in_order() {
+        let k = |s: &str| vec![s.to_string()];
+        // 一页里 4 行共用同一个排序键值（ClickHouse 日志表就是这样）
+        assert_eq!(
+            grid_align_base(&[k("a"), k("a"), k("a"), k("a")], &[k("a"), k("a"), k("a"), k("a")], 4, 4),
+            vec![Some(0), Some(1), Some(2), Some(3)],
+            "重复身份要逐对，不能全指向最后一行"
+        );
+        // 工作集跟基线一模一样时，逐对的结果就是自己不产生改动格
+        let rows = |keys: &[&str]| -> (Vec<db_types::RowKey>, Vec<db_types::RowKey>) {
+            (
+                keys.iter().map(|s| vec![s.to_string()]).collect(),
+                keys.iter().map(|s| vec![s.to_string()]).collect(),
+            )
+        };
+        let (dk, bk) = rows(&["a", "a", "b"]);
+        assert!(
+            grid_align_base(&dk, &bk, 3, 3)
+                .iter()
+                .enumerate()
+                .all(|(i, b)| *b == Some(i)),
+            "没动过的页每行都该对上自己"
+        );
+        assert_eq!(
+            grid_align_base(&[k("z")], &[k("a")], 1, 1),
+            vec![None],
+            "身份对不上就没有可比对象"
+        );
+        // 无行身份：同下标；行数变了：没有可比对象
+        assert_eq!(grid_align_base(&[vec![]], &[vec![]], 1, 1), vec![Some(0)]);
+        assert_eq!(grid_align_base(&[vec![]], &[], 1, 0), vec![None]);
+    }
+
+    /// 行身份重复（ClickHouse 排序键在一页里大量撞值）时，刚打开的表页一格都不该
+    /// 判成「待应用」；同时真改动一格仍要数得出来。
+    #[gpui_kit::test]
+    fn duplicate_row_keys_leave_the_grid_clean(cx: &mut TestAppContext) {
+        isolate_store("dupkeys");
+        let (handle, app) = open_app(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |a, cx| {
+                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx);
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        app.update(cx, |a, _| {
+            let t = &mut a.opened[0];
+            assert!(t.data.len() >= 4, "夹具至少要 4 行");
+            // 每两行共用同一个行身份，值原样照抄基线
+            let keys: Vec<db_types::RowKey> =
+                (0..t.data.len()).map(|i| vec![format!("k{}", i / 2)]).collect();
+            t.row_keys = keys.clone();
+            t.baseline_row_keys = keys;
+            assert_eq!(t.grid_pending(), (0, 0, 0), "重复行身份不能拿别人的行当基线");
+            let mut row = (*t.data[0]).clone();
+            row[0] = "改了".to_string();
+            t.data[0] = std::sync::Arc::new(row);
+            assert_eq!(t.grid_pending().0, 1, "真改动仍要标出来");
+        });
+    }
+
     /// Delete 只清选中格内容（含行首整行选中）；删记录走 Ctrl+Delete。
     /// 走真实键位绑定（同 main 的 wire_global_keys），不是直接调方法。
     #[gpui_kit::test]
@@ -57382,6 +58294,33 @@ mod designer_tests {
         })
         .unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 底栏那格 SQL 会按宽度截断，旁边那颗复制键要能把整条取数 SQL 原样抄走。
+    #[gpui_kit::test]
+    fn status_sql_copy_button_copies(cx: &mut TestAppContext) {
+        isolate_store("statussqlcopy");
+        let (handle, app) = open_app(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |a, cx| {
+                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                window.try_find("status-sql-copy").is_some(),
+                "数据页签底栏该有复制取数 SQL 的键"
+            );
+            let want = app.update(cx, |a, _| a.table_page_status(&a.active_table().unwrap()).0);
+            window.click("status-sql-copy", cx);
+            let got = cx
+                .read_from_clipboard()
+                .and_then(|i| i.text())
+                .unwrap_or_default();
+            assert!(!want.is_empty(), "前置：底栏应有取数 SQL");
+            assert_eq!(got, want, "复制的应是整条取数 SQL");
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -60180,7 +61119,7 @@ mod designer_tests {
             window.hover(15usize, cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            // 显示 ▸ 最后一行：切换主题(13) / 选择主题...(14)
+            // 显示 ▸ 选择主题...(14)
             window.within("submenu").click(14usize, cx);
             window.render_frame(cx);
         })
@@ -60294,13 +61233,8 @@ mod designer_tests {
                 window.try_find_by_label("面板布局").is_some(),
                 "应用菜单缺「面板布局」"
             );
-            // 还没落地的能力不挂灰行
-            for absent in ["快捷键...", "图标主题..."] {
-                assert!(
-                    window.try_find_by_label(absent).is_none(),
-                    "应用菜单不该先挂「{absent}」"
-                );
-            }
+            assert!(window.try_find_by_label("图标主题").is_some());
+            assert!(window.try_find_by_label("快捷键...").is_none());
             window.within("popup-menu").click(0usize, cx);
             window.render_frame(cx);
         })
@@ -60370,12 +61304,12 @@ mod designer_tests {
             a.left_w = 300.;
             a.right_w = 400.;
         });
-        // 面板布局（顶层第 5 行，0 基含分隔线）：导航窗格 / 信息窗格 / 分隔线 / 重置宽度
+        // 面板布局（菜单下标 5）：导航窗格 / 信息窗格 / 分隔线 / 重置宽度
         cx.update_window(handle, |_, window, cx| {
             window.click("app-menu", cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            window.hover(4usize, cx);
+            window.hover(5usize, cx);
             window.render_frame(cx);
             window.render_frame(cx);
             for label in ["显示导航窗格", "显示信息窗格", "重置面板宽度"] {
@@ -60394,7 +61328,7 @@ mod designer_tests {
             window.click("app-menu", cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            window.hover(4usize, cx);
+            window.hover(5usize, cx);
             window.render_frame(cx);
             window.render_frame(cx);
             window.within("submenu").click(1usize, cx);
@@ -60407,7 +61341,7 @@ mod designer_tests {
             window.click("app-menu", cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            window.hover(4usize, cx);
+            window.hover(5usize, cx);
             window.render_frame(cx);
             window.render_frame(cx);
             window.within("submenu").click(3usize, cx);
@@ -60423,6 +61357,111 @@ mod designer_tests {
             saved.contains("\"show_tree\": false") && saved.contains("\"show_info\": false"),
             "两块窗格的显隐已落盘：{saved}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn app_menu_switches_icon_theme_and_restores_saved_choice(cx: &mut TestAppContext) {
+        isolate_store("icon-theme");
+        let (handle, app) = open_app(cx);
+        assert_eq!(IconTheme::active(), IconTheme::Zed);
+        let original_colors = palette::active().name;
+        let original_icon = ZedIcon::Table.path();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("app-menu", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.hover(3usize, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.within("submenu").try_find_by_label("Lucide").is_some());
+            // 默认那套字形挂 daro 的名，不叫 Zed。
+            assert!(window.within("submenu").try_find_by_label("daro（默认）").is_some());
+            window.within("submenu").click(1usize, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        app.read_with(cx, |app, _| assert_eq!(app.icon_theme, IconTheme::Lucide));
+        let lucide_icon = ZedIcon::Table.path();
+        assert_ne!(original_icon, lucide_icon);
+        assert!(zed_icons::AppAssets.load(lucide_icon.as_ref()).unwrap().is_some());
+        let saved = load_store().unwrap();
+        assert_eq!(saved.icon_theme, IconTheme::Lucide);
+        assert_eq!(saved.theme, original_colors);
+
+        let (_, reopened) = open_app(cx);
+        reopened.read_with(cx, |app, _| assert_eq!(app.icon_theme, IconTheme::Lucide));
+    }
+
+    /// Tabler 主题：菜单里可选、路径切到内置 assets/tabler，除标题栏窗口按钮外全部变体都有 SVG 可加载。
+    #[gpui_kit::test]
+    fn tabler_icon_theme_covers_every_variant(cx: &mut TestAppContext) {
+        isolate_store("icon-theme-tabler");
+        let (handle, app) = open_app(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("app-menu", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.hover(3usize, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.within("submenu").try_find_by_label("Tabler").is_some());
+            window.within("submenu").click(2usize, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        app.read_with(cx, |app, _| assert_eq!(app.icon_theme, IconTheme::Tabler));
+        for ix in 0..ZedIcon::ALL.len() {
+            let variant = ZedIcon::ALL[ix];
+            let path = variant.path_for(IconTheme::Tabler);
+            if variant.is_window_control() {
+                // 窗口按钮不跟主题走，四种都该留在 Zed 线稿上。
+                assert_eq!(path, variant.asset_path(), "{variant:?} 不该被换图");
+                continue;
+            }
+            assert!(path.starts_with("icons/tabler/"), "{path} 应指向 Tabler 素材");
+            assert!(
+                zed_icons::AppAssets.load(path.as_ref()).unwrap().is_some(),
+                "Tabler 素材缺失：{path}"
+            );
+        }
+        let saved = load_store().unwrap();
+        assert_eq!(saved.icon_theme, IconTheme::Tabler);
+    }
+
+    /// 状态栏 / 工具条的视图与窗格开关按 Zed 口径表达选中态：换一张同几何、内部填充更实的图，
+    /// 而不是铺底色。这里钉住「六个开关都有配对图」+「配对图在三个主题下都取得到素材」+
+    /// 「Zed 主题下选中与未选中确实是两张不同的图」。
+    #[gpui_kit::test]
+    fn status_toggles_pair_an_active_icon(_cx: &mut TestAppContext) {
+        let bases = [
+            ZedIcon::GridView,
+            ZedIcon::ListView,
+            ZedIcon::DetailView,
+            ZedIcon::FormView,
+            ZedIcon::LeftPanel,
+            ZedIcon::RightPanel,
+        ];
+        for base in bases {
+            let active = base
+                .active_variant()
+                .unwrap_or_else(|| panic!("{} 缺选中态配对字形", base.file()));
+            assert_eq!(base.for_state(false), base);
+            assert_eq!(base.for_state(true), active);
+            assert_ne!(base.bytes(), active.bytes(), "{} 的选中态必须换图", base.file());
+            for theme in IconTheme::ALL {
+                for icon in [base, active] {
+                    let path = icon.path_for(theme);
+                    let bytes = zed_icons::AppAssets.load(path.as_ref()).unwrap();
+                    assert!(bytes.is_some(), "{theme:?} 缺素材：{path}");
+                }
+            }
+        }
+        // 非开关字形没有配对图，for_state 必须原样返回，别把别的图标也换了。
+        assert_eq!(ZedIcon::Copy.for_state(true), ZedIcon::Copy);
     }
 
     /// 扩展窗：内置驱动与未接入引擎都列出来，搜索 / 状态 / 分类三路过滤是真过滤；
@@ -60465,25 +61504,27 @@ mod designer_tests {
             ] {
                 assert!(window.try_find(slug).is_some(), "扩展清单缺 {slug}");
             }
+            assert!(window.try_find("ext-connect-mysql").is_some(), "内置驱动给新建连接");
+            // 四个新引擎都算内置驱动，给的是同一个入口，不再留「未接入」占位
+            for slug in ["oracle", "mariadb", "snowflake", "clickhouse"] {
+                assert!(
+                    window.try_find(format!("ext-connect-{slug}")).is_some(),
+                    "{slug} 已接入，卡片要能直开新建连接"
+                );
+            }
             assert!(
-                window.try_find("ext-connect-mysql").is_some(),
-                "内置驱动给新建连接"
-            );
-            assert!(
-                window.try_find("ext-missing-oracle").is_some(),
-                "未接入驱动保留状态按钮"
+                window.try_find("ext-missing-oracle").is_none(),
+                "接入之后不再摆未接入状态按钮"
             );
 
-            // 状态筛选：未接入只剩三张未接入卡
+            // 状态筛选：驱动全部内置后「未接入」这一档就是空态，不许剩下卡
             window.click("ext-state-2", cx);
             window.render_frame(cx);
-            assert!(window.try_find("ext-card-oracle").is_some());
-            assert!(
-                window.try_find("ext-card-mysql").is_none(),
-                "已内置卡被筛掉"
-            );
+            assert!(window.try_find("ext-card-oracle").is_none());
+            assert!(window.try_find("ext-card-mysql").is_none(), "已内置卡被筛掉");
+            assert!(window.try_find("ext-empty").is_some(), "未接入清单该是空的");
 
-            // 分类筛选叠上去：未接入里没有键值型 → 空态
+            // 分类筛选叠上去同样是空态
             window.click("ext-cat-3", cx);
             window.render_frame(cx);
             assert!(window.try_find("ext-empty").is_some(), "没有键值型未接入项");
@@ -62429,7 +63470,7 @@ mod tree_menu_tests {
     #[test]
     fn demo_connection_serves_mock_data_even_with_a_real_driver() {
         let conn = &mock::connections()[0];
-        assert!(matches!(conn.kind, DbKind::MySql));
+        assert!(matches!(conn.kind, DbKind::MySql | DbKind::MariaDb));
         assert!(conn.demo, "种子 MySQL 是演示连接");
         assert!(backend::is_real(conn.kind), "MySQL 有真驱动");
         assert!(!backend::is_real_conn(conn), "但这条连接不连真库");
@@ -62559,7 +63600,7 @@ mod tree_menu_tests {
                 let db = mock::databases(kind)[0];
                 a.open_db(0, 0, cx);
                 let key = node_key(&a.conns[0].name, db);
-                assert!(a.visited_dbs.contains(&key), "打开后图标转绿");
+                assert!(a.visited_dbs.contains(&key), "打开后库行转主色");
                 assert!(a.expanded.contains(&key));
                 // 在这个库里开一张表：关库时必须连带关掉
                 a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx);
@@ -62567,8 +63608,51 @@ mod tree_menu_tests {
                 a.close_db(0, 0);
                 assert!(a.opened.is_empty(), "关库后该库下打开的页签一并关掉");
                 assert_eq!(a.active_tab, 0);
-                assert!(!a.visited_dbs.contains(&key), "关闭后图标回灰");
+                assert!(!a.visited_dbs.contains(&key), "关闭后库行回弱化色");
                 assert!(!a.expanded.contains(&key), "关闭后子树收起");
+            });
+        })
+        .unwrap();
+    }
+
+    /// #27 的辨识度：打开过的库整行（图标 + 文字）用主题主色，没打开的用弱化色。
+    /// 早先只靠正文色 / 弱化色两档灰度区分，浅色主题把灰阶拉近后树上就再也
+    /// 看不出哪个库开过——主色才撞不了色。
+    #[gpui_kit::test]
+    fn opened_db_row_tone_uses_accent(cx: &mut TestAppContext) {
+        isolate_store("dbtone");
+        let (handle, app) = open_app(cx);
+        cx.update_window(handle, |_, _, cx| {
+            app.update(cx, |a, _| {
+                // 演示连接没有「打开」这道门，改成真实连接才比得出两档
+                a.conns[0].kind = DbKind::PostgreSql;
+                a.conns[0].demo = false;
+                let ink = TreeInk {
+                    fg: to_hsla(0x010101),
+                    muted: to_hsla(0x020202),
+                    hover: to_hsla(0x030303),
+                    focus_bg: to_hsla(0x040404),
+                    hl: to_hsla(0x050505),
+                    row_bg: None,
+                    selected: Act::Root,
+                };
+                let db = "tone_db";
+                let key = node_key(&a.conns[0].name, db);
+                a.visited_dbs.remove(&key);
+                let shut = a.db_row_tone(&a.conns[0], db, &ink);
+                a.visited_dbs.insert(key);
+                let opened = a.db_row_tone(&a.conns[0], db, &ink);
+                assert_eq!(
+                    format!("{shut:?}"),
+                    format!("{:?}", ink.muted),
+                    "未打开的库用弱化色"
+                );
+                assert_eq!(
+                    format!("{opened:?}"),
+                    format!("{:?}", to_hsla(a.pal().accent)),
+                    "打开的库用主题主色"
+                );
+                assert_ne!(format!("{shut:?}"), format!("{opened:?}"), "两档不许撞色");
             });
         })
         .unwrap();
@@ -68295,18 +69379,16 @@ mod explain_tests {
         settle(cx, handle);
         assert_eq!(cx.windows().len(), base, "失败回执确认后收窗");
         // 免密场景：SQLite 开文件、SQL Server 空用户名 = Windows 集成认证，都不弹密码窗
+        // 路径放临时目录：SQLite 打开不存在的文件会就地建库，写死相对名会把
+        // 夹具库留在仓库里。
+        let scratch = std::env::temp_dir()
+            .join(format!("daro_rs_nosuch_{}.db", std::process::id()))
+            .to_string_lossy()
+            .to_string();
         for (kind, user) in [(DbKind::SQLite, ""), (DbKind::SqlServer, "")] {
             app.update(cx, |a, cx| {
                 a.conns = vec![mock::Connection::new(
-                    "免密直连",
-                    kind,
-                    "127.0.0.1",
-                    0,
-                    "no-such-file.mdb",
-                    user,
-                    "",
-                    "",
-                    false,
+                    "免密直连", kind, "127.0.0.1", 0, &scratch, user, "", "", false,
                 )];
                 a.groups.clear();
                 a.toggle_connection(0, cx);
@@ -68326,6 +69408,9 @@ mod explain_tests {
             }
             settle(cx, handle);
         }
+        let _ = std::fs::remove_file(&scratch);
+        let _ = std::fs::remove_file(format!("{scratch}-wal"));
+        let _ = std::fs::remove_file(format!("{scratch}-shm"));
     }
 
     /// 视图设计器「预览」/「解释」：预览跑「定义」正文的 SELECT，底部出消息 /
@@ -69205,5 +70290,480 @@ mod key_order_tests {
         keys.push(meta("k1"));
         sort_key_rows(&mut keys, &mut sel);
         assert_eq!(keys[sel.unwrap()].key, b"k10".to_vec());
+    }
+}
+
+/// 真 ClickHouse（Docker 夹具 `daro-ch-test`，HTTP 127.0.0.1:18123）走一轮界面链路：
+/// 建连 → 库清单 → 双击库出表 / 视图 / 物化视图 → 双击表出网格首页。
+/// 夹具库每次重建，连接名用例独占。
+/// `cargo test --bin daro-rs clickhouse -- --ignored --nocapture`
+#[cfg(test)]
+mod clickhouse_ui_tests {
+    use super::*;
+    use crate::ui_test_support::{isolate_store, open_app, settle};
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt;
+
+    // 显式引回标准 test 宏，理由见 designer_tests 同名说明
+    use core::prelude::v1::test;
+
+    const HOST: &str = "127.0.0.1";
+    const PORT: u16 = 18123;
+    const USER: &str = "default";
+    const PW: &str = "daro-test";
+    const DB: &str = "daro_it_ui";
+    const KEY: &str = "CH 界面验收";
+
+    #[gpui_kit::test]
+    #[ignore]
+    fn real_server_expands_tree_and_opens_grid(cx: &mut TestAppContext) {
+        isolate_store("ch-ui");
+        let params = clickhouse_driver::Params {
+            host: HOST.into(),
+            port: PORT,
+            user: USER.into(),
+            password: PW.into(),
+            dbname: DB.into(),
+        };
+        if clickhouse_driver::probe(&params).is_err() {
+            eprintln!("跳过：本机没有 ClickHouse 夹具容器（docker run -d --name daro-ch-test -p 18123:8123 -e CLICKHOUSE_PASSWORD={PW} clickhouse/clickhouse-server:24.8）");
+            return;
+        }
+        // 建库 / 删库都不能带 dbname：URL 上的 database 参数会先校验库存在
+        let seed = |stmt: &str| {
+            clickhouse_driver::execute_stmt(KEY, &params, "", stmt, 0)
+                .unwrap_or_else(|e| panic!("夹具失败：{e}\n{stmt}"));
+        };
+        seed(&format!("DROP DATABASE IF EXISTS `{DB}`"));
+        seed(&format!("CREATE DATABASE `{DB}`"));
+        let seed_in_db = |stmt: &str| {
+            clickhouse_driver::execute_stmt(KEY, &params, DB, stmt, 0)
+                .unwrap_or_else(|e| panic!("夹具失败：{e}\n{stmt}"));
+        };
+        seed_in_db(
+            "CREATE TABLE member (id UInt64, name LowCardinality(String), \
+             score Nullable(Float64)) ENGINE = MergeTree ORDER BY id",
+        );
+        seed_in_db("INSERT INTO member VALUES (1,'甲',9.5),(2,'乙',NULL),(3,'丙',7.25)");
+        seed_in_db("CREATE VIEW v_member AS SELECT id, name FROM member");
+        seed_in_db(
+            "CREATE MATERIALIZED VIEW mv_cnt ENGINE = MergeTree ORDER BY tuple() AS \
+             SELECT count() AS c FROM member",
+        );
+
+        let conn =
+            mock::Connection::new(KEY, DbKind::ClickHouse, HOST, PORT, DB, USER, PW, "", false);
+        let (handle, app) = open_app(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |a, _| {
+                a.conns = vec![conn.clone()];
+                a.groups.clear();
+                a.sel = Act::Conn(0);
+            });
+        })
+        .unwrap();
+        app.update(cx, |a, cx| a.toggle_connection(0, cx));
+        settle(cx, handle);
+        app.update(cx, |a, _| assert!(a.conns[0].connected, "建连回执要把连接标成已连接"));
+
+        app.update(cx, |a, _| {
+            let _ = catalog::databases(&a.conns[0]);
+        });
+        settle(cx, handle);
+        let dix = app.update(cx, |a, _| {
+            let dbs = catalog::databases(&a.conns[0]);
+            assert!(dbs.contains(&DB), "库清单要有 {DB}：{dbs:?}");
+            dbs.iter().position(|d| *d == DB).expect("夹具库的下标")
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.double_click(rid(&format!("db/0/{dix}")), cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        app.update(cx, |a, _| {
+            let c = a.conns[0].clone();
+            for cat in 0..3 {
+                let _ = catalog::objects(&c, DB, "", cat);
+            }
+        });
+        settle(cx, handle);
+        let oix = app.update(cx, |a, _| {
+            let c = a.conns[0].clone();
+            let tables = catalog::objects(&c, DB, "", 0);
+            let views = catalog::objects(&c, DB, "", 1);
+            let matviews = catalog::objects(&c, DB, "", 2);
+            assert_eq!(tables, ["member"], "表分类只留 MergeTree 真表");
+            assert_eq!(views, ["v_member"], "普通视图单独一类：{views:?}");
+            assert_eq!(matviews, ["mv_cnt"], "物化视图单独一类：{matviews:?}");
+            tables.iter().position(|t| *t == "member").unwrap()
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.double_click(rid(&format!("cat/0/{dix}/{NO_SCHEMA}/0")), cx);
+        })
+        .unwrap();
+        settle(cx, handle);
+        // 树行的双击入口（见 main.rs 里 Act::Obj 分支）
+        app.update(cx, |a, cx| a.open_object(Act::Obj(0, dix, NO_SCHEMA, 0, oix), cx));
+        settle(cx, handle);
+        app.update(cx, |a, _| {
+            assert_eq!(a.opened.len(), 1, "双击表要开一个数据页签");
+            let t = &a.opened[0];
+            assert!(!t.query && !t.design, "开的必须是数据页签");
+            let names: Vec<&str> = t.cols.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, ["id", "name", "score"], "列形来自 system.columns");
+            assert_eq!(t.data.len(), 3, "首页要装满夹具的三行：{:?}", t.data);
+            // 默认页不带 ORDER BY，行序不保证，按 id 找行而不是按位置
+            let row = |id: &str| t.data.iter().find(|r| r[0] == id).cloned();
+            assert_eq!(row("1").map(|r| r[1].to_string()), Some("甲".into()), "id=1 那行要带 甲");
+            assert_eq!(
+                row("2").map(|r| r[2].to_string()),
+                Some("NULL".into()),
+                "真 NULL 显示成字面 NULL"
+            );
+        });
+
+        seed(&format!("DROP DATABASE IF EXISTS `{DB}`"));
+        clickhouse_driver::close(KEY);
+    }
+
+    /// 线上 logs 那种「排序键在一页里大量撞值」的表：网格一格都没改，却不该
+    /// 冒出任何「待应用」格（淡琥珀底色）。夹具独占库名与连接名。
+    /// `cargo test --bin daro-rs clickhouse -- --ignored --nocapture`
+    #[gpui_kit::test]
+    #[ignore]
+    fn real_server_duplicate_sorting_key_stays_clean(cx: &mut TestAppContext) {
+        const DB2: &str = "daro_it_dupkey";
+        const KEY2: &str = "CH 重复行身份";
+        isolate_store("ch-dupkey");
+        let params = clickhouse_driver::Params {
+            host: HOST.into(),
+            port: PORT,
+            user: USER.into(),
+            password: PW.into(),
+            dbname: DB2.into(),
+        };
+        if clickhouse_driver::probe(&params).is_err() {
+            eprintln!("跳过：本机没有 ClickHouse 夹具容器（见 daro-ch-test 建法）");
+            return;
+        }
+        let seed = |stmt: &str| {
+            clickhouse_driver::execute_stmt(KEY2, &params, "", stmt, 0)
+                .unwrap_or_else(|e| panic!("夹具失败：{e}\n{stmt}"));
+        };
+        let in_db = |stmt: &str| {
+            clickhouse_driver::execute_stmt(KEY2, &params, DB2, stmt, 0)
+                .unwrap_or_else(|e| panic!("夹具失败：{e}\n{stmt}"));
+        };
+        seed(&format!("DROP DATABASE IF EXISTS `{DB2}`"));
+        seed(&format!("CREATE DATABASE `{DB2}`"));
+        // 排序键只有 (ts, svc)：同一秒同一服务名的行共用一个身份
+        in_db(
+            "CREATE TABLE logs (ts DateTime, svc String, msg String) \
+             ENGINE = MergeTree ORDER BY (ts, svc)",
+        );
+        in_db(
+            "INSERT INTO logs VALUES \
+             ('2026-01-01 00:00:00','a','m1'),('2026-01-01 00:00:00','a','m2'),\
+             ('2026-01-01 00:00:00','a','m3'),('2026-01-01 00:00:00','b','m4')",
+        );
+
+        let conn =
+            mock::Connection::new(KEY2, DbKind::ClickHouse, HOST, PORT, DB2, USER, PW, "", false);
+        let (handle, app) = open_app(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            app.update(cx, |a, _| {
+                a.conns = vec![conn.clone()];
+                a.groups.clear();
+                a.sel = Act::Conn(0);
+            });
+        })
+        .unwrap();
+        app.update(cx, |a, cx| a.toggle_connection(0, cx));
+        settle(cx, handle);
+        app.update(cx, |a, _| {
+            let _ = catalog::databases(&a.conns[0]);
+        });
+        settle(cx, handle);
+        let dix = app.update(cx, |a, _| {
+            catalog::databases(&a.conns[0])
+                .iter()
+                .position(|d| *d == DB2)
+                .expect("夹具库的下标")
+        });
+        app.update(cx, |a, _| {
+            let c = a.conns[0].clone();
+            let _ = catalog::objects(&c, DB2, "", 0);
+        });
+        settle(cx, handle);
+        app.update(cx, |a, cx| {
+            a.open_object(Act::Obj(0, dix, NO_SCHEMA, 0, 0), cx)
+        });
+        settle(cx, handle);
+
+        app.update(cx, |a, _| {
+            let t = &a.opened[0];
+            assert_eq!(t.data.len(), 4, "首页要装满夹具四行：{:?}", t.data);
+            let mut seen = std::collections::HashSet::new();
+            assert!(
+                t.row_keys.iter().any(|k| !seen.insert(k.clone())),
+                "夹具没造出重复行身份，用例就失去意义：{:?}",
+                t.row_keys
+            );
+            assert_eq!(
+                grid_align_base(&t.row_keys, &t.baseline_row_keys, t.data.len(), t.baseline.len()),
+                (0..t.data.len()).map(Some).collect::<Vec<_>>(),
+                "每行都该配回自己那条基线"
+            );
+            assert_eq!(t.grid_pending(), (0, 0, 0), "没改过就不许有淡琥珀格");
+        });
+
+        seed(&format!("DROP DATABASE IF EXISTS `{DB2}`"));
+        clickhouse_driver::close(KEY2);
+    }
+}
+
+/// MariaDB 表设计器保真度：JSON 别名与生成列必须读得出、回写得不丢。
+/// 夹具：docker run -d --name daro-maria-test -p 3307:3306
+/// -e MARIADB_ROOT_PASSWORD=daro123456 mariadb:11.4，
+/// 并设 DARO_MYSQL_HOST/PORT/USER/PASSWORD + DARO_MYSQL_MARIADB=1。
+#[cfg(test)]
+mod mariadb_design_tests {
+    use super::*;
+
+    // 显式引回标准 test 宏，理由见 designer_tests 同名说明
+    use core::prelude::v1::test;
+
+    const KEY: &str = "maria-design";
+    const DB: &str = "daro_it_maria";
+    const DB2: &str = "daro_it_maria2";
+
+    fn env_params(db: &str) -> mysql_driver::Params {
+        mysql_driver::Params {
+            host: std::env::var("DARO_MYSQL_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
+            port: std::env::var("DARO_MYSQL_PORT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3307),
+            user: std::env::var("DARO_MYSQL_USER").unwrap_or_else(|_| "root".into()),
+            password: std::env::var("DARO_MYSQL_PASSWORD").unwrap_or_else(|_| "daro123456".into()),
+            dbname: db.into(),
+            mariadb: true,
+        }
+    }
+
+    fn target(db: &str) -> backend::Target {
+        backend::Target::MySql {
+            conn: KEY.into(),
+            db: db.into(),
+            params: env_params(db),
+        }
+    }
+
+    #[test]
+    fn json_alias_check_only_matches_the_column_owning_it() {
+        assert!(is_json_alias_check("j", "json_valid(`j`)"));
+        assert!(is_json_alias_check("meta", "(json_valid(`meta`))"));
+        // 名字对不上是用户自己加的检查，必须原样保留
+        assert!(!is_json_alias_check("j", "json_valid(`payload`)"));
+        assert!(!is_json_alias_check("len", "char_length(`len`) > 10"));
+        assert!(is_bin_collation("utf8mb4_bin") && is_bin_collation("BINARY"));
+        assert!(!is_bin_collation("utf8mb4_general_ci"));
+    }
+
+    #[test]
+    fn generated_column_repeats_its_clause_and_json_drops_collate() {
+        let gen_col = DesignCol {
+            name: "gv".into(),
+            ty: "int".into(),
+            len: String::new(),
+            comment: "两倍".into(),
+            gen_expr: "`g` * 2".into(),
+            gen_kind: "VIRTUAL".into(),
+            ..Default::default()
+        };
+        // 原厂语法：生成子句在 COMMENT 之前，且生成列不带默认值
+        assert_eq!(
+            design_col_sql(true, &gen_col),
+            "`gv` int GENERATED ALWAYS AS (`g` * 2) VIRTUAL COMMENT '两倍'"
+        );
+        let plain = DesignCol {
+            name: "g".into(),
+            ty: "int".into(),
+            len: String::new(),
+            default: "0".into(),
+            ..Default::default()
+        };
+        assert_eq!(design_col_sql(true, &plain), "`g` int DEFAULT 0");
+        let j = DesignCol {
+            name: "j".into(),
+            ty: "json".into(),
+            collation: "utf8mb4_bin".into(),
+            ..Default::default()
+        };
+        assert_eq!(design_col_sql(true, &j), "`j` json");
+        // 显式二进制序的普通文本列要带上 COLLATE，否则重建后语义变了
+        let bin = DesignCol {
+            name: "code".into(),
+            ty: "varchar".into(),
+            len: "32".into(),
+            collation: "utf8mb4_bin".into(),
+            ..Default::default()
+        };
+        assert_eq!(design_col_sql(true, &bin), "`code` varchar(32) COLLATE `utf8mb4_bin`");
+        // 非 MySQL 方言不认这套子句（生成列 / 注释都留在 MySQL 分支里）
+        assert_eq!(design_col_sql(false, &gen_col), "\"gv\" int");
+    }
+
+        #[test]
+    #[ignore = "需要 DARO_MYSQL_MARIADB=1 的 MariaDB 夹具"]
+    fn real_server_keeps_json_and_generated_columns() {
+        if std::env::var("DARO_MYSQL_MARIADB").ok().as_deref() != Some("1") {
+            eprintln!("跳过：需要 DARO_MYSQL_MARIADB=1 的 MariaDB 夹具");
+            return;
+        }
+        let p = env_params("");
+        if mysql_driver::probe(&p).is_err() {
+            eprintln!("跳过：本机没有可达的 MariaDB 夹具（见模块注释）");
+            return;
+        }
+        mysql_driver::close(KEY);
+        mysql_driver::open(KEY, &p).expect("连 MariaDB 夹具失败");
+        let seed = |sql: &str| {
+            mysql_driver::execute_stmt(KEY, "", sql, 0)
+                .unwrap_or_else(|e| panic!("夹具失败：{e}\n{sql}"));
+        };
+        for db in [DB, DB2] {
+            seed(&format!("DROP DATABASE IF EXISTS `{db}`"));
+            seed(&format!("CREATE DATABASE `{db}`"));
+        }
+        seed(&format!(
+            "CREATE TABLE `{DB}`.t (
+                 id BIGINT NOT NULL PRIMARY KEY,
+                 j JSON,
+                 raw LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+                 code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+                 g INT,
+                 gv INT AS (g * 2) VIRTUAL,
+                 gs VARCHAR(16) AS (CONCAT('v', g)) STORED,
+                 ck INT,
+                 CONSTRAINT ck_nonneg CHECK (ck >= 0)
+             ) ENGINE=InnoDB"
+        ));
+
+        let tg = target(DB);
+        let meta = read_mysql_design(&tg, DB, "t").expect("读表结构失败");
+        let col = |n: &str| meta.cols.iter().find(|c| c.name == n).cloned();
+
+        // JSON 别名还原成 json，且那条隐式检查不再作为独立约束出现
+        let j = col("j").expect("少读列 j");
+        assert_eq!(j.ty, "json", "MariaDB 的 json 要还原成 json：{:?}", j);
+        assert_eq!(j.collation, "utf8mb4_bin");
+        assert!(
+            !meta.checks.iter().any(|c| c.name == "j"),
+            "别名自带的 json_valid 检查要由类型承载：{:?}",
+            meta.checks
+        );
+        // 同为 longtext + 二进制序但没有 json_valid，就不是 JSON
+        let raw = col("raw").expect("少读列 raw");
+        assert_eq!(raw.ty, "longtext", "普通 longtext 不能被误判成 json");
+        // 用户显式加的检查要留着
+        assert!(
+            meta.checks.iter().any(|c| c.name == "ck_nonneg"),
+            "外部检查约束被误删：{:?}",
+            meta.checks
+        );
+        // 生成列要带表达式与物化方式
+        let gv = col("gv").expect("少读列 gv");
+        assert!(gv.gen_expr.contains("* 2"), "虚拟列表达式没读出来：{gv:?}");
+        assert_eq!(gv.gen_kind, "VIRTUAL");
+        let gs = col("gs").expect("少读列 gs");
+        assert_eq!(gs.gen_kind, "STORED");
+        assert_eq!(col("g").unwrap().gen_expr, "", "普通列不该有生成表达式");
+
+        // 回写：拿设计器生成的 CREATE 在另一个库重建，再读回来必须逐项相同
+        let sql = design_create_sql(
+            DbKind::MariaDb,
+            "t",
+            &meta.cols,
+            &meta.indexes,
+            &meta.fks,
+            &meta.uniques,
+            &meta.checks,
+            &meta.options,
+            &[],
+            &[],
+        );
+        assert!(
+            sql.contains("GENERATED ALWAYS AS (`g` * 2) VIRTUAL"),
+            "建表脚本丢了生成列：{sql}"
+        );
+        for stmt in crate::split_sql_statements(&sql) {
+            let stmt = stmt.trim();
+            if stmt.is_empty() {
+                continue;
+            }
+            mysql_driver::execute_stmt(KEY, DB2, stmt, 0)
+                .unwrap_or_else(|e| panic!("重建失败：{e}\n{stmt}"));
+        }
+        let back = read_mysql_design(&target(DB2), DB2, "t").expect("回读失败");
+        assert_eq!(back.cols, meta.cols, "重建后的列定义与原表不一致");
+        assert_eq!(back.checks, meta.checks, "重建后的检查约束与原表不一致");
+
+        for db in [DB, DB2] {
+            seed(&format!("DROP DATABASE IF EXISTS `{db}`"));
+        }
+        mysql_driver::close(KEY);
+    }
+}
+
+/// 「保存密码」勾选框的落盘语义：没勾就不许把口令写进 connections.json，
+/// 但内存里那份要留着，当前会话不能因此断掉。
+#[cfg(test)]
+mod save_password_tests {
+    use super::*;
+
+    // 显式引回标准 test 宏，理由见 designer_tests 同名说明
+    use core::prelude::v1::test;
+
+    #[test]
+    fn unchecked_keeps_the_credential_out_of_the_archive() {
+        let kept = Connection::new(
+            "记口令",
+            DbKind::Oracle,
+            "h",
+            1521,
+            "orcl",
+            "daro",
+            "pw-kept",
+            "",
+            false,
+        );
+        let mut asked = kept.clone();
+        asked.name = "每次问".into();
+        asked.password = "pw-asked".into();
+        asked.save_password = false;
+
+        let json = serde_json::to_string(&persistable_conns(&[kept, asked.clone()])).unwrap();
+        assert!(json.contains("pw-kept"), "勾选的要照旧落盘");
+        assert!(!json.contains("pw-asked"), "没勾选的不许落盘：{json}");
+        assert_eq!(asked.password, "pw-asked", "内存里那份不能被抹，会话还在用");
+    }
+
+    #[test]
+    fn legacy_archive_without_the_field_counts_as_saved() {
+        // 旧 connections.json 没有 save_password：按已保存读，不能让老连接
+        // 突然每次都要问密码
+        let legacy = r#"{"name":"旧","kind":"MySql","host":"h","port":3306,
+            "database":"","user":"u","password":"p","group":"","connected":false,
+            "demo":false,"snowflake":null,"oracle":null}"#;
+        let back: Connection = serde_json::from_str(legacy).unwrap();
+        assert!(back.save_password, "缺字段要按「已保存口令」读");
+        assert_eq!(back.password, "p");
     }
 }
