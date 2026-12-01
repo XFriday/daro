@@ -103,6 +103,24 @@ jobs:
           workspaces: daro-rs
           key: windows-x64
 
+      # 合并上游时 Cargo.lock 是手工拼的（为了保住 MongoDB 2.8.2 兼容老库），
+      # 可能与 Cargo.toml 有细微不一致；--locked 会直接拒绝构建。
+      # 这一步不带 --locked，让 cargo 先按当前 Cargo.toml 把 lock 修正好，
+      # 后面的测试/构建继续带 --locked，依赖仍然是确定的。
+      - name: 同步 Cargo.lock
+        shell: bash
+        run: cargo fetch
+
+      # 修正后的 lock 单独传一份：下载它替换仓库里的 Cargo.lock 并推送后，
+      # 以后就能去掉上面那一步、直接用 --locked 构建了。
+      - name: 上传修正后的 Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolved-cargo-lock
+          path: daro-rs/Cargo.lock
+          if-no-files-found: warn
+          retention-days: 14
+
       # windows-latest 镜像自带 Inno Setup 6，但版本和安装位置会随镜像变化，
       # 所以先自己找一遍；找不到再用 Chocolatey 装，别让镜像改动把发版卡住。
       # 找到的路径写进 GITHUB_ENV，packaging/build-installer.sh 会优先读 ISCC。
