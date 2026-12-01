@@ -874,8 +874,6 @@ impl Target {
             Target::Access { .. } => {
                 Err("Access 连接为只读，不支持执行 SQL 语句".to_string())
             }
-            Target::Mongo { .. } => Err("MongoDB 不支持 SQL 语句执行，请使用集合浏览".to_string()),
-            Target::Access { .. } => Err("Access 连接为只读，不支持执行 SQL 语句".to_string()),
         }
     }
 

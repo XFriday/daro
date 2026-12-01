@@ -4,28 +4,27 @@
 // debug 保留控制台，否则 eprintln! 的 [dbg]/渲染耗时日志无处可看。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod about_dialog;
-mod access_driver;
 mod ai_dialog;
+mod access_driver;
 mod art;
 mod backend;
 mod block_win;
 mod catalog;
 mod clickhouse_driver;
 mod cell_value;
-mod column_dialog;
 mod combo;
 mod conn_dialog;
-mod data_import;
-mod data_import_dialog;
-mod db_extensions_dialog;
 mod db_icons;
 mod db_types;
 mod dock;
+mod data_import;
+mod data_import_dialog;
 mod export_format;
+mod table_export;
+mod table_export_dialog;
+mod sql_dump;
+mod sql_dump_dialog;
 mod export_result_dialog;
-mod extensions_dialog;
-mod favorites;
 mod filter;
 mod filter_value_dialog;
 mod mock;
@@ -59,25 +58,26 @@ mod update_badge;
 mod release_notes;
 mod ncx_import_dialog;
 mod ncx;
+mod about_dialog;
 mod options_dialog;
 mod theme_dialog;
+mod extensions_dialog;
+mod db_extensions_dialog;
+mod column_dialog;
 mod hash_value_dialog;
+mod mcp_page;
+mod favorites;
+mod saved_queries;
 mod history;
 mod history_dialog;
-mod mcp_page;
+mod sql_file_run_dialog;
+mod sql_assoc;
+mod save_query_dialog;
 mod palette;
 mod prompt_dialog;
 mod zed_icons;
 mod tabler_assets;
 mod role_design;
-mod save_query_dialog;
-mod saved_queries;
-mod sql_assoc;
-mod sql_dump;
-mod sql_dump_dialog;
-mod sql_file_run_dialog;
-mod table_export;
-mod table_export_dialog;
 mod window_drag;
 
 use std::cell::Cell;
@@ -101,6 +101,9 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::*;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ui::{
@@ -151,9 +154,9 @@ actions!(
 // 单测），只有「装进系统菜单栏」那一步限定 mac。
 mod native_app_menu;
 
-use crate::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use combo::highlighted_label;
 use conn_dialog::{ConnDialogMode, open_connection_dialog, open_new_connection};
+use crate::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use mock::{Connection, DbKind};
 use palette::Palette;
 use prompt_dialog::{open_confirm, open_notice, open_password_prompt, open_text_prompt};
@@ -398,28 +401,14 @@ const PW_HASHES: [&str; 2] = ["md5", "scram-sha-256"];
 /// 更新字段 / 启用 / 注释（参考界面 1:1 量：240/200/262/120/120/120/120/200/100/
 /// 600+ 物理像素 ÷ 1.75 = 137/114/150/69/69/69/69/114/57/343，合计 1208 超出
 /// 窗格 —— 整体横向滚动，与参考界面同款裁切）
-const D_TRIGGER_WIDTHS: [f32; 10] = [137., 114., 150., 69., 69., 69., 69., 114., 57., 343.];
-/// 外键「删除时 / 更新时」下拉的候选（SQL 标准五种引用动作）
-const FK_ACTIONS: [&str; 5] = [
-    "RESTRICT",
-    "NO ACTION",
-    "CASCADE",
-    "SET NULL",
-    "SET DEFAULT",
+const D_TRIGGER_WIDTHS: [f32; 10] = [
+    137., 114., 150., 69., 69., 69., 69., 114., 57., 343.,
 ];
+/// 外键「删除时 / 更新时」下拉的候选（SQL 标准五种引用动作）
+const FK_ACTIONS: [&str; 5] = ["RESTRICT", "NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT"];
 /// 子标签条（与 Flutter 版 TabControl 的 11 个标签一致）
 const D_SUBTABS: [&str; 11] = [
-    "字段",
-    "索引",
-    "外键",
-    "唯一键",
-    "检查",
-    "排除",
-    "规则",
-    "触发器",
-    "选项",
-    "注释",
-    "SQL 预览",
+    "字段", "索引", "外键", "唯一键", "检查", "排除", "规则", "触发器", "选项", "注释", "SQL 预览",
 ];
 /// 设计器动作图标色（Flutter 版实测：绿加 / 红减 / 金钥匙）
 const D_ICON_ADD: u32 = 0x45C300;
@@ -475,72 +464,16 @@ const OBJ_GROUPS: [(&str, art::Glyph); 8] = [
 /// (图标, 标签, 图标色, 打开的分类, 是否带下拉箭头, 是否企业版占位)
 const RIBBON: [(art::Glyph, &str, u32, Option<usize>, bool, bool); 11] = [
     (art::Glyph::RibbonConn, "连接", 0x6b7785, None, false, false),
-    (
-        art::Glyph::RibbonNewQuery,
-        "新建查询",
-        0x2f8fd8,
-        None,
-        false,
-        false,
-    ),
-    (
-        art::Glyph::RibbonTable,
-        "表",
-        0x2f8fd8,
-        Some(0),
-        false,
-        false,
-    ),
-    (
-        art::Glyph::RibbonView,
-        "视图",
-        0x2f8fd8,
-        Some(1),
-        false,
-        false,
-    ),
-    (
-        art::Glyph::RibbonMatView,
-        "实体化视图",
-        0x2f8fd8,
-        Some(2),
-        false,
-        false,
-    ),
-    (
-        art::Glyph::RibbonFunction,
-        "函数",
-        0x2f8fd8,
-        Some(3),
-        false,
-        false,
-    ),
+    (art::Glyph::RibbonNewQuery, "新建查询", 0x2f8fd8, None, false, false),
+    (art::Glyph::RibbonTable, "表", 0x2f8fd8, Some(0), false, false),
+    (art::Glyph::RibbonView, "视图", 0x2f8fd8, Some(1), false, false),
+    (art::Glyph::RibbonMatView, "实体化视图", 0x2f8fd8, Some(2), false, false),
+    (art::Glyph::RibbonFunction, "函数", 0x2f8fd8, Some(3), false, false),
     (art::Glyph::RibbonUser, "用户", 0xd9a441, None, false, false),
     (art::Glyph::RibbonTools, "其它", 0x7a8b99, None, true, false),
-    (
-        art::Glyph::RibbonQuery,
-        "查询",
-        0x2f8fd8,
-        Some(4),
-        false,
-        false,
-    ),
-    (
-        art::Glyph::RibbonBackup,
-        "备份",
-        0x5c7fa8,
-        None,
-        false,
-        true,
-    ),
-    (
-        art::Glyph::RibbonAutoRun,
-        "自动运行",
-        0xe08a3c,
-        None,
-        false,
-        true,
-    ),
+    (art::Glyph::RibbonQuery, "查询", 0x2f8fd8, Some(4), false, false),
+    (art::Glyph::RibbonBackup, "备份", 0x5c7fa8, None, false, true),
+    (art::Glyph::RibbonAutoRun, "自动运行", 0xe08a3c, None, false, true),
 ];
 
 /// 工具条磁贴的单色图标：Zed 用线性图标，不再贴参考界面的彩色位图。
@@ -590,16 +523,7 @@ enum FilterConn {
 /// 顶栏静态菜单的名称与顺序（参考界面口径）。条目不在这里登记：分隔线、快捷键提示、
 /// 子菜单与企业版占位项都要真元素，一律由各 `*_bar_menu` 手拼。
 /// 下标同时是展开身份（`BarMenu::key`）与无头用例的断言值（文件=0、编辑=1），调序前先看那两处。
-const MENUS: &[&str] = &[
-    "文件",
-    "编辑",
-    "查看",
-    "格式",
-    "收藏夹",
-    "工具",
-    "窗口",
-    "帮助",
-];
+const MENUS: &[&str] = &["文件", "编辑", "查看", "格式", "收藏夹", "工具", "窗口", "帮助"];
 
 /// 顶栏菜单槽。静态菜单按 [MENUS] 下标取内容；「表」菜单只在激活的表数据
 /// 页签上出现，「查询」菜单只在查询页签上出现，条目随各自状态现拼。
@@ -663,9 +587,9 @@ fn system_double_click_interval() -> Duration {
     #[cfg(windows)]
     {
         // SAFETY: 只读查询系统参数
-        Duration::from_millis(unsafe {
-            windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
-        } as u64)
+        Duration::from_millis(
+            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64,
+        )
     }
     #[cfg(not(windows))]
     {
@@ -711,27 +635,18 @@ enum BlankPane {
 impl Act {
     fn conn(&self) -> Option<usize> {
         match *self {
-            Act::Conn(i)
-            | Act::Db(i, _)
-            | Act::Schema(i, _, _)
-            | Act::Cat(i, _, _, _)
-            | Act::Obj(i, _, _, _, _)
-            | Act::Col(i, _, _, _, _, _)
-            | Act::ObjGroup(i, _, _, _, _, _)
-            | Act::Sub(i, _, _, _, _, _, _) => Some(i),
+            Act::Conn(i) | Act::Db(i, _) | Act::Schema(i, _, _) | Act::Cat(i, _, _, _)
+            | Act::Obj(i, _, _, _, _) | Act::Col(i, _, _, _, _, _)
+            | Act::ObjGroup(i, _, _, _, _, _) | Act::Sub(i, _, _, _, _, _, _) => Some(i),
             Act::Group(_) | Act::Root => None,
         }
     }
 
     fn db(&self) -> Option<usize> {
         match *self {
-            Act::Db(_, d)
-            | Act::Schema(_, d, _)
-            | Act::Cat(_, d, _, _)
-            | Act::Obj(_, d, _, _, _)
-            | Act::Col(_, d, _, _, _, _)
-            | Act::ObjGroup(_, d, _, _, _, _)
-            | Act::Sub(_, d, _, _, _, _, _) => Some(d),
+            Act::Db(_, d) | Act::Schema(_, d, _) | Act::Cat(_, d, _, _)
+            | Act::Obj(_, d, _, _, _) | Act::Col(_, d, _, _, _, _)
+            | Act::ObjGroup(_, d, _, _, _, _) | Act::Sub(_, d, _, _, _, _, _) => Some(d),
             _ => None,
         }
     }
@@ -739,11 +654,8 @@ impl Act {
     fn schema(&self) -> Option<usize> {
         match *self {
             Act::Schema(_, _, s) => Some(s),
-            Act::Cat(_, _, s, _)
-            | Act::Obj(_, _, s, _, _)
-            | Act::Col(_, _, s, _, _, _)
-            | Act::ObjGroup(_, _, s, _, _, _)
-            | Act::Sub(_, _, s, _, _, _, _)
+            Act::Cat(_, _, s, _) | Act::Obj(_, _, s, _, _) | Act::Col(_, _, s, _, _, _)
+            | Act::ObjGroup(_, _, s, _, _, _) | Act::Sub(_, _, s, _, _, _, _)
                 if s != NO_SCHEMA =>
             {
                 Some(s)
@@ -754,11 +666,8 @@ impl Act {
 
     fn cat(&self) -> Option<usize> {
         match *self {
-            Act::Cat(_, _, _, c)
-            | Act::Obj(_, _, _, c, _)
-            | Act::Col(_, _, _, c, _, _)
-            | Act::ObjGroup(_, _, _, c, _, _)
-            | Act::Sub(_, _, _, c, _, _, _) => Some(c),
+            Act::Cat(_, _, _, c) | Act::Obj(_, _, _, c, _) | Act::Col(_, _, _, c, _, _)
+            | Act::ObjGroup(_, _, _, c, _, _) | Act::Sub(_, _, _, c, _, _, _) => Some(c),
             _ => None,
         }
     }
@@ -766,10 +675,8 @@ impl Act {
     /// 字段行归到所属对象：右侧面板、对象列表都按对象口径取数。
     fn obj(&self) -> Option<usize> {
         match *self {
-            Act::Obj(_, _, _, _, o)
-            | Act::Col(_, _, _, _, o, _)
-            | Act::ObjGroup(_, _, _, _, o, _)
-            | Act::Sub(_, _, _, _, o, _, _) => Some(o),
+            Act::Obj(_, _, _, _, o) | Act::Col(_, _, _, _, o, _)
+            | Act::ObjGroup(_, _, _, _, o, _) | Act::Sub(_, _, _, _, o, _, _) => Some(o),
             _ => None,
         }
     }
@@ -1129,14 +1036,7 @@ fn blend(a: u32, b: u32, t: f32) -> u32 {
 
 /// 复制选定行为 INSERT 语句。参考界面口径：单行一条 INSERT，多行合并成
 /// 一条 INSERT ... VALUES (...), (...), ...；列名用方言引号。
-fn copy_as_insert(
-    kind: DbKind,
-    db: &str,
-    schema: &str,
-    table: &str,
-    cols: &[&str],
-    rows: &[Vec<String>],
-) -> String {
+fn copy_as_insert(kind: DbKind, db: &str, schema: &str, table: &str, cols: &[&str], rows: &[Vec<String>]) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -1168,22 +1068,12 @@ fn copy_as_insert(
             format!("({vals})")
         })
         .collect();
-    format!(
-        "INSERT INTO {qtable} ({col_list}) VALUES {}",
-        val_rows.join(", ")
-    )
+    format!("INSERT INTO {qtable} ({col_list}) VALUES {}", val_rows.join(", "))
 }
 
 /// 复制选定行为 UPDATE 语句。参考界面口径：每行一条 UPDATE，WHERE 用主键
 /// （mock 档第一列当主键）。
-fn copy_as_update(
-    kind: DbKind,
-    db: &str,
-    schema: &str,
-    table: &str,
-    cols: &[&str],
-    rows: &[Vec<String>],
-) -> String {
+fn copy_as_update(kind: DbKind, db: &str, schema: &str, table: &str, cols: &[&str], rows: &[Vec<String>]) -> String {
     if rows.is_empty() || cols.is_empty() {
         return String::new();
     }
@@ -1227,14 +1117,7 @@ fn copy_as_update(
 
 /// 复制选定行为 SELECT 语句。参考界面口径：SELECT * FROM table WHERE pk IN (...);
 /// 多行用 IN 列表，单行用 =。
-fn copy_as_select(
-    kind: DbKind,
-    db: &str,
-    schema: &str,
-    table: &str,
-    cols: &[&str],
-    rows: &[Vec<String>],
-) -> String {
+fn copy_as_select(kind: DbKind, db: &str, schema: &str, table: &str, cols: &[&str], rows: &[Vec<String>]) -> String {
     if rows.is_empty() || cols.is_empty() {
         return String::new();
     }
@@ -1316,11 +1199,7 @@ fn wire_global_keys(root: Entity<DaroApp>, win: AnyWindowHandle, cx: &mut App) {
         KeyBinding::new("cmd-c", GridCopy, None),
         KeyBinding::new("cmd-v", GridPaste, None),
         // 输入框聚焦时压过网格动作（同 Ctrl 那套的说明）。
-        KeyBinding::new(
-            "cmd-delete",
-            input_actions::DeleteToEndOfLine,
-            Some("Input"),
-        ),
+        KeyBinding::new("cmd-delete", input_actions::DeleteToEndOfLine, Some("Input")),
         KeyBinding::new("cmd-a", input_actions::SelectAll, Some("Input")),
         KeyBinding::new("cmd-c", input_actions::Copy, Some("Input")),
         KeyBinding::new("cmd-v", input_actions::Paste, Some("Input")),
@@ -1372,11 +1251,7 @@ fn wire_global_keys(root: Entity<DaroApp>, win: AnyWindowHandle, cx: &mut App) {
         // 抢走。这里为输入框再绑一次同名编辑动作，焦点在 Input 里时压过
         // 网格动作，没有输入框焦点时这几条不匹配、仍走网格。
         KeyBinding::new("delete", input_actions::Delete, Some("Input")),
-        KeyBinding::new(
-            "ctrl-delete",
-            input_actions::DeleteToNextWordEnd,
-            Some("Input"),
-        ),
+        KeyBinding::new("ctrl-delete", input_actions::DeleteToNextWordEnd, Some("Input")),
         KeyBinding::new("ctrl-a", input_actions::SelectAll, Some("Input")),
         KeyBinding::new("ctrl-c", input_actions::Copy, Some("Input")),
         KeyBinding::new("ctrl-v", input_actions::Paste, Some("Input")),
@@ -1384,11 +1259,7 @@ fn wire_global_keys(root: Entity<DaroApp>, win: AnyWindowHandle, cx: &mut App) {
         KeyBinding::new("ctrl-y", input_actions::Redo, Some("Input")),
         // 补全弹层（gpui 编辑器的 ShowCompletions 动作；编辑器只挂了
         // on_action 处理器，键位要在应用层绑上）
-        KeyBinding::new(
-            "ctrl-space",
-            gpui_kit::component::input::ShowCompletions,
-            None,
-        ),
+        KeyBinding::new("ctrl-space", gpui_kit::component::input::ShowCompletions, None),
         // 页签条右键菜单里标着这两个键（参考界面同款），绑定让快捷键属实
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-shift-w", CloseAllTabs, None),
@@ -1768,13 +1639,14 @@ fn ui_main() {
         if std::env::var("DARO_DEBUG").is_ok() {
             let root = root.clone();
             let root_step = root.clone();
-            let step =
-                move |cx: &mut AsyncApp, f: fn(&mut Window, &mut App, &Entity<DaroApp>)| -> bool {
-                    win.update(cx, |_, window, cx| {
-                        f(window, cx, &root_step);
-                    })
-                    .is_ok()
-                };
+            let step = move |cx: &mut AsyncApp,
+                             f: fn(&mut Window, &mut App, &Entity<DaroApp>)|
+                  -> bool {
+                win.update(cx, |_, window, cx| {
+                    f(window, cx, &root_step);
+                })
+                .is_ok()
+            };
             cx.spawn(async move |cx| {
                 async fn wait(cx: &AsyncApp, ms: u64) {
                     cx.background_executor()
@@ -1799,21 +1671,21 @@ fn ui_main() {
                         window.bindings_for_action(&RefreshView).len()
                     );
                     for b in window.bindings_for_action(&TreeRename) {
-                        let keys: Vec<String> =
-                            b.keystrokes().iter().map(|k| k.key().to_string()).collect();
+                        let keys: Vec<String> = b
+                            .keystrokes()
+                            .iter()
+                            .map(|k| k.key().to_string())
+                            .collect();
                         eprintln!("[dbg] auto: TreeRename binding keys={keys:?}");
                     }
                 })
                 .ok();
                 step(cx, |window, cx, _| {
-                    window.dispatch_keystroke(
-                        Keystroke {
-                            modifiers: Modifiers::default(),
-                            key: "f2".into(),
-                            key_char: None,
-                        },
-                        cx,
-                    );
+                    window.dispatch_keystroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "f2".into(),
+                        key_char: None,
+                    }, cx);
                 });
                 eprintln!("[dbg] auto: f2 dispatched");
                 wait(cx, 2500).await;
@@ -1831,14 +1703,11 @@ fn ui_main() {
                 })
                 .ok();
                 step(cx, |window, cx, _| {
-                    window.dispatch_keystroke(
-                        Keystroke {
-                            modifiers: Modifiers::default(),
-                            key: "x".into(),
-                            key_char: Some("X".into()),
-                        },
-                        cx,
-                    );
+                    window.dispatch_keystroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "x".into(),
+                        key_char: Some("X".into()),
+                    }, cx);
                 });
                 wait(cx, 400).await;
                 win.update(cx, |_, _, cx| {
@@ -1852,14 +1721,11 @@ fn ui_main() {
                 })
                 .ok();
                 step(cx, |window, cx, _| {
-                    window.dispatch_keystroke(
-                        Keystroke {
-                            modifiers: Modifiers::default(),
-                            key: "enter".into(),
-                            key_char: None,
-                        },
-                        cx,
-                    );
+                    window.dispatch_keystroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "enter".into(),
+                        key_char: None,
+                    }, cx);
                 });
                 wait(cx, 500).await;
                 win.update(cx, |_, _, cx| {
@@ -1873,25 +1739,19 @@ fn ui_main() {
                 })
                 .ok();
                 step(cx, |window, cx, _| {
-                    window.dispatch_keystroke(
-                        Keystroke {
-                            modifiers: Modifiers::default(),
-                            key: "f2".into(),
-                            key_char: None,
-                        },
-                        cx,
-                    );
+                    window.dispatch_keystroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "f2".into(),
+                        key_char: None,
+                    }, cx);
                 });
                 wait(cx, 500).await;
                 step(cx, |window, cx, _| {
-                    window.dispatch_keystroke(
-                        Keystroke {
-                            modifiers: Modifiers::default(),
-                            key: "escape".into(),
-                            key_char: None,
-                        },
-                        cx,
-                    );
+                    window.dispatch_keystroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "escape".into(),
+                        key_char: None,
+                    }, cx);
                 });
                 wait(cx, 500).await;
                 win.update(cx, |_, _, cx| {
@@ -1918,14 +1778,11 @@ fn ui_main() {
                 eprintln!("[dbg] auto: sel=Group(0)");
                 wait(cx, 400).await;
                 step(cx, |window, cx, _| {
-                    window.dispatch_keystroke(
-                        Keystroke {
-                            modifiers: Modifiers::default(),
-                            key: "f2".into(),
-                            key_char: None,
-                        },
-                        cx,
-                    );
+                    window.dispatch_keystroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "f2".into(),
+                        key_char: None,
+                    }, cx);
                 });
                 wait(cx, 600).await;
                 win.update(cx, |_, _, cx| {
@@ -1942,24 +1799,18 @@ fn ui_main() {
                 })
                 .ok();
                 step(cx, |window, cx, _| {
-                    window.dispatch_keystroke(
-                        Keystroke {
-                            modifiers: Modifiers::default(),
-                            key: "g".into(),
-                            key_char: Some("G".into()),
-                        },
-                        cx,
-                    );
+                    window.dispatch_keystroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "g".into(),
+                        key_char: Some("G".into()),
+                    }, cx);
                 });
                 step(cx, |window, cx, _| {
-                    window.dispatch_keystroke(
-                        Keystroke {
-                            modifiers: Modifiers::default(),
-                            key: "enter".into(),
-                            key_char: None,
-                        },
-                        cx,
-                    );
+                    window.dispatch_keystroke(Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "enter".into(),
+                        key_char: None,
+                    }, cx);
                 });
                 wait(cx, 500).await;
                 win.update(cx, |_, _, cx| {
@@ -1967,10 +1818,7 @@ fn ui_main() {
                         eprintln!(
                             "[dbg] auto: group after enter groups={:?} conns={:?} renaming={:?}",
                             this.groups,
-                            this.conns
-                                .iter()
-                                .map(|c| c.group.clone())
-                                .collect::<Vec<_>>(),
+                            this.conns.iter().map(|c| c.group.clone()).collect::<Vec<_>>(),
                             this.renaming
                         );
                     });
@@ -2269,14 +2117,8 @@ impl OpenTab {
             snap.cell.1.min(max_col),
         );
         self.sel = snap.sel.map(|s| GridSel {
-            anchor: (
-                s.anchor.0.min(rows.saturating_sub(1)),
-                s.anchor.1.min(max_col),
-            ),
-            focus: (
-                s.focus.0.min(rows.saturating_sub(1)),
-                s.focus.1.min(max_col),
-            ),
+            anchor: (s.anchor.0.min(rows.saturating_sub(1)), s.anchor.1.min(max_col)),
+            focus: (s.focus.0.min(rows.saturating_sub(1)), s.focus.1.min(max_col)),
         });
     }
 
@@ -2453,16 +2295,8 @@ impl IndexField {
         let texty = index_type_is_text(ty);
         Self {
             name: name.to_string(),
-            collate_schema: if texty {
-                "pg_catalog".into()
-            } else {
-                String::new()
-            },
-            collation: if texty {
-                "default".into()
-            } else {
-                String::new()
-            },
+            collate_schema: if texty { "pg_catalog".into() } else { String::new() },
+            collation: if texty { "default".into() } else { String::new() },
             opclass_schema: "pg_catalog".into(),
             opclass: index_default_opclass(ty).into(),
             sort: "ASC".into(),
@@ -2475,16 +2309,8 @@ impl IndexField {
     fn set_column(&mut self, name: &str, ty: &str) {
         let texty = index_type_is_text(ty);
         self.name = name.to_string();
-        self.collate_schema = if texty {
-            "pg_catalog".into()
-        } else {
-            String::new()
-        };
-        self.collation = if texty {
-            "default".into()
-        } else {
-            String::new()
-        };
+        self.collate_schema = if texty { "pg_catalog".into() } else { String::new() };
+        self.collation = if texty { "default".into() } else { String::new() };
         self.opclass_schema = "pg_catalog".into();
         self.opclass = index_default_opclass(ty).into();
         if self.sort.trim().is_empty() {
@@ -2566,10 +2392,7 @@ fn index_field_sql(is_mysql: bool, f: &IndexField, ty: &str) -> String {
 
 /// 索引方法的显示名（参考界面格子里是 B-Tree / Hash / GiST / GIN / BRIN / SP-GiST）。
 fn index_method_label(method: &str) -> String {
-    let key = method
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['-', ' ', '_'], "");
+    let key = method.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
     match key.as_str() {
         "" | "btree" => "B-Tree".into(),
         "hash" => "Hash".into(),
@@ -2583,10 +2406,7 @@ fn index_method_label(method: &str) -> String {
 
 /// 索引方法 → DDL 关键字；空串返回 None（不写 USING，交给数据库默认）。
 fn index_method_sql(method: &str) -> Option<String> {
-    let key = method
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['-', ' ', '_'], "");
+    let key = method.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
     match key.as_str() {
         "" => None,
         "btree" => Some("BTREE".into()),
@@ -2988,8 +2808,10 @@ fn read_role_meta(tg: &backend::Target, name: &str) -> Result<RoleBundle, String
         .cloned()
         .unwrap_or_default();
     // 成员关系读不到就整次失败：宁可报错，也不给两页铺一排「没有」的勾
-    let admin_col =
-        role_design::admin_col_from_probe(&meta_rows_or_empty(tg, role_design::ADMIN_COL_PROBE));
+    let admin_col = role_design::admin_col_from_probe(&meta_rows_or_empty(
+        tg,
+        role_design::ADMIN_COL_PROBE,
+    ));
     let mut dir = |d: role_design::MemberDir| -> Result<Vec<role_design::MemberRow>, String> {
         Ok(role_design::parse_member_rows(&meta_rows(
             tg,
@@ -3006,11 +2828,7 @@ fn read_role_meta(tg: &backend::Target, name: &str) -> Result<RoleBundle, String
 /// 演示档的角色属性：只有截图那条 `pg_read_all_data` 给真实 OID（6181），
 /// 其余名字不编数——属性列照 PG 预定义角色的形态，OID 留空。
 fn demo_role_model(name: &str) -> role_design::RoleModel {
-    let oid = if name == "pg_read_all_data" {
-        "6181"
-    } else {
-        ""
-    };
+    let oid = if name == "pg_read_all_data" { "6181" } else { "" };
     role_design::RoleModel::demo_predefined(name, oid)
 }
 
@@ -3024,11 +2842,7 @@ fn demo_member_rows_for(names: &[&str], self_name: &str) -> Vec<role_design::Mem
 /// 右栏 DDL 页：反查表结构后用设计器同一套拼装器生成 CREATE 语句，
 /// 与「SQL 预览 → DDL」输出同一份口径（PG 带 OWNER TO，其余按各自方言）。
 /// 只在后台线程调用：每条目录查询都可能走网络。
-pub(crate) fn read_table_ddl(
-    tg: &backend::Target,
-    schema: &str,
-    table: &str,
-) -> Result<String, String> {
+pub(crate) fn read_table_ddl(tg: &backend::Target, schema: &str, table: &str) -> Result<String, String> {
     let meta = read_design_meta(tg, table)?;
     Ok(design_create_sql_at(
         tg.kind(),
@@ -3304,11 +3118,7 @@ fn split_column_type(raw: &str) -> (String, String, String) {
         let base = s[..open].trim().to_string();
         let args = s[open + 1..close].trim();
         if args.contains('\'') {
-            return (
-                format!("{base}({args}){modifier}"),
-                String::new(),
-                String::new(),
-            );
+            return (format!("{base}({args}){modifier}"), String::new(), String::new());
         }
         let parts: Vec<&str> = args.split(',').map(str::trim).collect();
         return (
@@ -3390,7 +3200,11 @@ fn is_bin_collation(collation: &str) -> bool {
 }
 
 /// MySQL / MariaDB：`information_schema` 一口气读列 / 约束 / 索引 / 表注释。
-fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<DesignMeta, String> {
+fn read_mysql_design(
+    tg: &backend::Target,
+    db: &str,
+    table: &str,
+) -> Result<DesignMeta, String> {
     let dbl = sql_literal(db);
     let tbl = sql_literal(table);
 
@@ -3531,12 +3345,16 @@ fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<Desi
         if r.len() < 5 {
             continue;
         }
-        local.entry(r[0].clone()).or_default().push(r[1].clone());
+        local
+            .entry(r[0].clone())
+            .or_default()
+            .push(r[1].clone());
         if !r[2].is_empty() {
-            ref_table
+            ref_table.entry(r[0].clone()).or_insert_with(|| r[2].clone());
+            ref_cols
                 .entry(r[0].clone())
-                .or_insert_with(|| r[2].clone());
-            ref_cols.entry(r[0].clone()).or_default().push(r[3].clone());
+                .or_default()
+                .push(r[3].clone());
         }
     }
     let mut fk_names: Vec<String> = Vec::new();
@@ -3550,7 +3368,10 @@ fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<Desi
                 unique_names.insert(r[0].clone());
                 meta.uniques.push(DesignPair {
                     name: r[0].clone(),
-                    value: local.get(&r[0]).map(|v| v.join(", ")).unwrap_or_default(),
+                    value: local
+                        .get(&r[0])
+                        .map(|v| v.join(", "))
+                        .unwrap_or_default(),
                     ..Default::default()
                 });
             }
@@ -3581,7 +3402,10 @@ fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<Desi
         for name in fk_names {
             meta.fks.push(DesignForeignKey {
                 name: name.clone(),
-                columns: local.get(&name).map(|v| v.join(", ")).unwrap_or_default(),
+                columns: local
+                    .get(&name)
+                    .map(|v| v.join(", "))
+                    .unwrap_or_default(),
                 ref_schema: String::new(),
                 ref_table: ref_table.get(&name).cloned().unwrap_or_default(),
                 ref_columns: ref_cols
@@ -3701,7 +3525,11 @@ fn read_mysql_design(tg: &backend::Target, db: &str, table: &str) -> Result<Desi
 }
 
 /// PostgreSQL：走 `pg_*` 系统目录（identity / 索引方法 / 约束真名都只能从这里取）。
-fn read_pg_design(tg: &backend::Target, schema: &str, table: &str) -> Result<DesignMeta, String> {
+fn read_pg_design(
+    tg: &backend::Target,
+    schema: &str,
+    table: &str,
+) -> Result<DesignMeta, String> {
     let sch = sql_literal(schema);
     let tbl = sql_literal(table);
 
@@ -3804,7 +3632,10 @@ fn read_pg_design(tg: &backend::Target, schema: &str, table: &str) -> Result<Des
             }),
             "c" => {
                 let mut def = r[8].clone();
-                let no_inherit = def.trim_end().to_ascii_uppercase().ends_with("NO INHERIT");
+                let no_inherit = def
+                    .trim_end()
+                    .to_ascii_uppercase()
+                    .ends_with("NO INHERIT");
                 if no_inherit {
                     def.truncate(def.trim_end().len() - "NO INHERIT".len());
                 }
@@ -3935,7 +3766,11 @@ fn read_pg_design(tg: &backend::Target, schema: &str, table: &str) -> Result<Des
 }
 
 /// SQLite：`pragma_table_*` 表值函数读列 / 索引 / 外键；没有注释与表选项。
-fn read_sqlite_design(tg: &backend::Target, db: &str, table: &str) -> Result<DesignMeta, String> {
+fn read_sqlite_design(
+    tg: &backend::Target,
+    db: &str,
+    table: &str,
+) -> Result<DesignMeta, String> {
     let tbl = sql_literal(table);
     let dbl = sql_literal(db);
     let mut meta = DesignMeta::default();
@@ -3950,10 +3785,7 @@ fn read_sqlite_design(tg: &backend::Target, db: &str, table: &str) -> Result<Des
     )
     .into_iter()
     .next()
-    .map(|r| {
-        r.first()
-            .is_some_and(|s| s.to_ascii_uppercase().contains("AUTOINCREMENT"))
-    })
+    .map(|r| r.first().is_some_and(|s| s.to_ascii_uppercase().contains("AUTOINCREMENT")))
     .unwrap_or(false);
 
     let col_rows = meta_rows(
@@ -4026,11 +3858,7 @@ fn read_sqlite_design(tg: &backend::Target, db: &str, table: &str) -> Result<Des
         if r[2] == "u" {
             meta.uniques.push(DesignPair {
                 name,
-                value: fields
-                    .iter()
-                    .map(|f| f.name.clone())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                value: fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", "),
                 ..Default::default()
             });
         } else {
@@ -4065,24 +3893,14 @@ fn read_sqlite_design(tg: &backend::Target, db: &str, table: &str) -> Result<Des
         fk_map.entry(key).or_default().push(r);
     }
     for key in fk_order {
-        let Some(rows) = fk_map.get(&key) else {
-            continue;
-        };
+        let Some(rows) = fk_map.get(&key) else { continue };
         let first = rows[0];
         meta.fks.push(DesignForeignKey {
             name: key,
-            columns: rows
-                .iter()
-                .map(|r| r[3].clone())
-                .collect::<Vec<_>>()
-                .join(", "),
+            columns: rows.iter().map(|r| r[3].clone()).collect::<Vec<_>>().join(", "),
             ref_schema: String::new(),
             ref_table: first[2].clone(),
-            ref_columns: rows
-                .iter()
-                .map(|r| r[4].clone())
-                .collect::<Vec<_>>()
-                .join(", "),
+            ref_columns: rows.iter().map(|r| r[4].clone()).collect::<Vec<_>>().join(", "),
             on_delete: first[6].to_ascii_uppercase(),
             on_update: first[5].to_ascii_uppercase(),
             comment: String::new(),
@@ -4106,10 +3924,7 @@ fn read_sqlite_design(tg: &backend::Target, db: &str, table: &str) -> Result<Des
 /// `AS` 要在引号外才算头部（视图名可带引号，正文里也有 `x AS y` 这种别名）。
 fn strip_create_view(raw: &str) -> String {
     let head = raw.trim_start();
-    if !head[..head.len().min(6)]
-        .to_ascii_uppercase()
-        .starts_with("CREATE")
-    {
+    if !head[..head.len().min(6)].to_ascii_uppercase().starts_with("CREATE") {
         return raw.to_string();
     }
     let up = head.to_ascii_uppercase();
@@ -4173,11 +3988,7 @@ fn mock_design_cols(_table: &str) -> Vec<DesignCol> {
                 not_null: m.name == "id" || m.name == "name",
                 pk: m.name == "id",
                 auto_inc: m.name == "id",
-                comment: if m.name == "name" {
-                    "名称".to_string()
-                } else {
-                    String::new()
-                },
+                comment: if m.name == "name" { "名称".to_string() } else { String::new() },
                 ..Default::default()
             }
         })
@@ -4238,7 +4049,11 @@ pub(crate) fn design_fk_sql(is_mysql: bool, fk: &DesignForeignKey) -> Option<Str
 }
 
 /// 按方言生成触发器语句（可能一条触发器拆成多条，如 MySQL 多事件）。
-fn design_triggers_sql(kind: mock::DbKind, table: &str, triggers: &[DesignTrigger]) -> Vec<String> {
+fn design_triggers_sql(
+    kind: mock::DbKind,
+    table: &str,
+    triggers: &[DesignTrigger],
+) -> Vec<String> {
     let mut out = Vec::new();
     for t in triggers {
         let name = t.name.trim();
@@ -4291,11 +4106,7 @@ fn design_triggers_sql(kind: mock::DbKind, table: &str, triggers: &[DesignTrigge
             }
             mock::DbKind::SqlServer => {
                 // SQL Server 是语句级，没有 BEFORE；AFTER 之外的写 INSTEAD OF
-                let timing = if timing == "INSTEAD OF" {
-                    "INSTEAD OF"
-                } else {
-                    "AFTER"
-                };
+                let timing = if timing == "INSTEAD OF" { "INSTEAD OF" } else { "AFTER" };
                 out.push(format!(
                     "CREATE TRIGGER \"{name}\" ON \"{table}\" {timing} {} AS {};",
                     events.join(", "),
@@ -4873,11 +4684,7 @@ pub(crate) fn design_check_sql(is_pg: bool, ck: &DesignPair) -> Option<String> {
     } else {
         format!("{name}")
     };
-    let no_inherit = if is_pg && ck.no_inherit {
-        " NO INHERIT"
-    } else {
-        ""
-    };
+    let no_inherit = if is_pg && ck.no_inherit { " NO INHERIT" } else { "" };
     Some(format!("CONSTRAINT {quoted} CHECK ({expr}){no_inherit}"))
 }
 
@@ -4904,11 +4711,7 @@ pub(crate) fn design_unique_sql(is_mysql: bool, uk: &DesignPair) -> Option<Strin
     if list.is_empty() {
         return None;
     }
-    Some(format!(
-        "CONSTRAINT {} UNIQUE ({})",
-        q(name),
-        list.join(", ")
-    ))
+    Some(format!("CONSTRAINT {} UNIQUE ({})", q(name), list.join(", ")))
 }
 
 /// 排除约束子句：`CONSTRAINT name EXCLUDE USING method (elements) WHERE (predicate)`
@@ -5060,7 +4863,9 @@ pub fn design_function_sql(
         return "-- 先在设计器里填上对象名\n".to_string();
     }
     if body.is_empty() {
-        return format!("-- 在「函数体」页写入语句后，这里显示生成的 {name} 定义\n");
+        return format!(
+            "-- 在「函数体」页写入语句后，这里显示生成的 {name} 定义\n"
+        );
     }
     let real: Vec<&DesignParam> = params.iter().filter(|p| !design_param_blank(p)).collect();
     match kind {
@@ -5147,10 +4952,7 @@ pub fn design_function_sql(
             };
             format!("CREATE PROCEDURE {qualified} {args}\nAS\n{body}\n")
         }
-        _ => format!(
-            "-- 当前方言（{}）暂不支持函数 / 存储过程定义\n",
-            kind.label()
-        ),
+        _ => format!("-- 当前方言（{}）暂不支持函数 / 存储过程定义\n", kind.label()),
     }
 }
 
@@ -5171,10 +4973,7 @@ pub fn design_function_validation(
         if p.mode.trim().eq_ignore_ascii_case("out")
             && !matches!(kind, mock::DbKind::PostgreSql | mock::DbKind::MySql | mock::DbKind::MariaDb | mock::DbKind::SqlServer)
         {
-            return Some(format!(
-                "参数「{}」的 OUT 模式不被当前方言支持",
-                p.name.trim()
-            ));
+            return Some(format!("参数「{}」的 OUT 模式不被当前方言支持", p.name.trim()));
         }
         if let Some(j) = real
             .iter()
@@ -5528,11 +5327,7 @@ fn design_validation(
                 _ => v.parse::<u32>().is_ok_and(|n| n > 0),
             };
             if !v.is_empty() && !valid {
-                let unit = if label == "填充因子" {
-                    "0..100 的整数"
-                } else {
-                    "正整数"
-                };
+                let unit = if label == "填充因子" { "0..100 的整数" } else { "正整数" };
                 return Some(format!("{who}的{label}必须是 {unit}"));
             }
         }
@@ -5644,9 +5439,7 @@ fn design_excludes_validation(excludes: &[DesignExclude]) -> Option<String> {
         if design_exclude_blank(ex) {
             continue;
         }
-        if let Some(j) = excludes
-            .iter()
-            .position(|o| o.name.trim() == ex.name.trim())
+        if let Some(j) = excludes.iter().position(|o| o.name.trim() == ex.name.trim())
             && j != i
         {
             return Some(format!("排除约束名「{}」重复", ex.name.trim()));
@@ -5669,7 +5462,9 @@ fn design_rules_validation(rules: &[DesignRule]) -> Option<String> {
         if design_rule_blank(rule) {
             continue;
         }
-        if rule.action.trim().to_uppercase() != "NOTHING" && rule.statement.trim().is_empty() {
+        if rule.action.trim().to_uppercase() != "NOTHING"
+            && rule.statement.trim().is_empty()
+        {
             return Some(format!("规则「{}」的语句不能为空", rule.name.trim()));
         }
     }
@@ -5687,7 +5482,10 @@ fn design_rules_validation(rules: &[DesignRule]) -> Option<String> {
 }
 
 /// 触发器门控：MongoDB / Redis 没有触发器；MySQL 不认语句级、SQL Server 不认 BEFORE
-fn design_triggers_gate(triggers: &[DesignTrigger], kind: mock::DbKind) -> Option<String> {
+fn design_triggers_gate(
+    triggers: &[DesignTrigger],
+    kind: mock::DbKind,
+) -> Option<String> {
     // 空白种子行不算「有触发器」
     let real: Vec<&DesignTrigger> = triggers
         .iter()
@@ -5720,7 +5518,10 @@ fn design_triggers_gate(triggers: &[DesignTrigger], kind: mock::DbKind) -> Optio
 }
 
 /// 触发器校验：PG 要函数、MySQL / SQL Server 要主体
-fn design_triggers_validation(triggers: &[DesignTrigger], kind: mock::DbKind) -> Option<String> {
+fn design_triggers_validation(
+    triggers: &[DesignTrigger],
+    kind: mock::DbKind,
+) -> Option<String> {
     for t in triggers {
         if t.name.trim().is_empty() {
             continue;
@@ -5891,11 +5692,7 @@ fn design_col_alter(
             if c.not_null != b.not_null {
                 out.push(alter(&format!(
                     "ALTER COLUMN {col} {}",
-                    if c.not_null {
-                        "SET NOT NULL"
-                    } else {
-                        "DROP NOT NULL"
-                    }
+                    if c.not_null { "SET NOT NULL" } else { "DROP NOT NULL" }
                 )));
             }
             let dropped_early = type_changed && !b.default.trim().is_empty();
@@ -5923,7 +5720,9 @@ fn design_col_alter(
                 } else {
                     format!("'{}'", sql_literal(c.comment.trim()))
                 };
-                out.push(format!("COMMENT ON COLUMN {qual}.{col} IS {lit};"));
+                out.push(format!(
+                    "COMMENT ON COLUMN {qual}.{col} IS {lit};"
+                ));
             }
             if out.is_empty() {
                 return Err(format!("列「{name}」的改动没有可执行的语句"));
@@ -5935,18 +5734,21 @@ fn design_col_alter(
                 return Err(format!("列「{name}」的标识列改动还没接（SQL Server）"));
             }
             if c.default != b.default || c.comment != b.comment {
-                return Err(format!(
-                    "列「{name}」的默认值 / 注释改动还没接（SQL Server）"
-                ));
+                return Err(format!("列「{name}」的默认值 / 注释改动还没接（SQL Server）"));
             }
             let mut ty = design_full_type(c);
             if !c.collation.trim().is_empty() {
                 ty.push_str(&format!(" COLLATE {}", c.collation.trim()));
             }
             let null = if c.not_null { " NOT NULL" } else { " NULL" };
-            Ok(vec![alter(&format!("ALTER COLUMN {} {ty}{null}", q(name)))])
+            Ok(vec![alter(&format!(
+                "ALTER COLUMN {} {ty}{null}",
+                q(name)
+            ))])
         }
-        mock::DbKind::SQLite => Err(format!("SQLite 不能直接改列定义（列「{name}」），要重建表")),
+        mock::DbKind::SQLite => Err(format!(
+            "SQLite 不能直接改列定义（列「{name}」），要重建表"
+        )),
         _ => Err("这种连接不支持改表结构".to_string()),
     }
 }
@@ -6009,7 +5811,11 @@ pub(crate) fn design_apply_statements(
                     table, old, new
                 ));
             } else {
-                middle.push(alter(&format!("RENAME COLUMN {} TO {}", q(old), q(new))));
+                middle.push(alter(&format!(
+                    "RENAME COLUMN {} TO {}",
+                    q(old),
+                    q(new)
+                )));
             }
             rename_done = true;
         }
@@ -6223,18 +6029,21 @@ pub(crate) fn design_apply_statements(
                 return Err("排除约束行没填完（名称 / 元素）".into());
             }
             let Some(b) = ds.baseline_excludes.iter().find(|b| ex_name(b) == name) else {
-                let clause =
-                    design_exclude_sql(ex).ok_or_else(|| format!("排除约束「{name}」没填元素"))?;
+                let clause = design_exclude_sql(ex)
+                    .ok_or_else(|| format!("排除约束「{name}」没填元素"))?;
                 last.push(alter(&format!("ADD {clause}")));
                 continue;
             };
             if b == ex {
                 continue;
             }
-            if b.elements != ex.elements || b.method != ex.method || b.predicate != ex.predicate {
+            if b.elements != ex.elements
+                || b.method != ex.method
+                || b.predicate != ex.predicate
+            {
                 first.push(alter(&format!("DROP CONSTRAINT {}", q(&name))));
-                let clause =
-                    design_exclude_sql(ex).ok_or_else(|| format!("排除约束「{name}」没填元素"))?;
+                let clause = design_exclude_sql(ex)
+                    .ok_or_else(|| format!("排除约束「{name}」没填元素"))?;
                 last.push(alter(&format!("ADD {clause}")));
             } else if b.comment != ex.comment {
                 let lit = if ex.comment.trim().is_empty() {
@@ -6274,9 +6083,11 @@ pub(crate) fn design_apply_statements(
         match kind {
             mock::DbKind::MySql | mock::DbKind::MariaDb => alter(&format!("DROP INDEX {}", q(name))),
             mock::DbKind::SqlServer => format!("DROP INDEX {} ON {qual};", q(name)),
-            mock::DbKind::PostgreSql if !schema.trim().is_empty() => {
-                format!("DROP INDEX {}.{};", q(schema.trim()), q(name))
-            }
+            mock::DbKind::PostgreSql if !schema.trim().is_empty() => format!(
+                "DROP INDEX {}.{};",
+                q(schema.trim()),
+                q(name)
+            ),
             _ => format!("DROP INDEX {};", q(name)),
         }
     };
@@ -6376,16 +6187,16 @@ pub(crate) fn design_apply_statements(
             }
             let name = rule_name(r);
             let Some(b) = ds.baseline_rules.iter().find(|b| rule_name(b) == name) else {
-                let stmt =
-                    design_rule_sql(r, &qual).ok_or_else(|| format!("规则「{name}」没填事件"))?;
+                let stmt = design_rule_sql(r, &qual)
+                    .ok_or_else(|| format!("规则「{name}」没填事件"))?;
                 last.push(stmt);
                 continue;
             };
             if b == r {
                 continue;
             }
-            let stmt =
-                design_rule_sql(r, &qual).ok_or_else(|| format!("规则「{name}」没填事件"))?;
+            let stmt = design_rule_sql(r, &qual)
+                .ok_or_else(|| format!("规则「{name}」没填事件"))?;
             first.push(format!("DROP RULE {} ON {qual};", q(&name)));
             last.push(stmt);
         }
@@ -6421,7 +6232,10 @@ pub(crate) fn design_apply_statements(
                 }
             }
             if o.tablespace != ob.tablespace && !o.tablespace.trim().is_empty() {
-                last.push(alter(&format!("SET TABLESPACE {}", q(o.tablespace.trim()))));
+                last.push(alter(&format!(
+                    "SET TABLESPACE {}",
+                    q(o.tablespace.trim())
+                )));
             }
             if o.owner != ob.owner && !o.owner.trim().is_empty() {
                 last.push(alter(&format!("OWNER TO {}", q(o.owner.trim()))));
@@ -6437,7 +6251,10 @@ pub(crate) fn design_apply_statements(
                 if o.cluster.trim().is_empty() {
                     last.push(alter("SET WITHOUT CLUSTER"));
                 } else {
-                    last.push(format!("CLUSTER {qual} USING {};", q(o.cluster.trim())));
+                    last.push(format!(
+                        "CLUSTER {qual} USING {};",
+                        q(o.cluster.trim())
+                    ));
                 }
             }
             if o.inherit != ob.inherit {
@@ -6630,9 +6447,15 @@ fn design_view_apply_statements(
             if name.is_empty() || design_rule_blank(b) {
                 continue;
             }
-            let same = ds.rules.iter().any(|r| r.name.trim() == name && r == b);
+            let same = ds
+                .rules
+                .iter()
+                .any(|r| r.name.trim() == name && r == b);
             if !same {
-                drops.push(format!("DROP RULE {} ON {qual};", design_quote(kind, name)));
+                drops.push(format!(
+                    "DROP RULE {} ON {qual};",
+                    design_quote(kind, name)
+                ));
             }
         }
     }
@@ -6676,26 +6499,28 @@ fn fk_schema_candidates(kind: mock::DbKind, db: &str) -> Vec<String> {
 /// top = 工具条 + 子页签 + 白缝 + 表头 + (行号+1)*行高 + 分隔缝。返回 (left, top, 格宽)。
 fn popup_anchor_for(ds: &DesignerState, sub: usize, col: usize, row: usize) -> (f32, f32, f32) {
     let cw = |ix: usize| {
-        ds.widths.get(&(sub, ix)).copied().unwrap_or(match sub {
-            2 => D_FK_WIDTHS[ix],
-            _ => D_UNIQUE_WIDTHS[ix],
-        })
+        ds.widths
+            .get(&(sub, ix))
+            .copied()
+            .unwrap_or(match sub {
+                2 => D_FK_WIDTHS[ix],
+                _ => D_UNIQUE_WIDTHS[ix],
+            })
     };
     let left = D_GUTTER_W + (0..col).map(cw).sum::<f32>();
-    let top = D_TOOLBAR_H + D_TABBAR_H + 6. + D_HEADER_H + (row + 1) as f32 * D_ROW_EXTENT + 3.;
+    let top = D_TOOLBAR_H
+        + D_TABBAR_H
+        + 6.
+        + D_HEADER_H
+        + (row + 1) as f32 * D_ROW_EXTENT
+        + 3.;
     (left, top, cw(col))
 }
 
 /// 单个列的行内定义片段（不带前导缩进）：CREATE TABLE 的列行与
 /// 「更改」脚本的 ADD COLUMN 共用同一份拼法。
 pub(crate) fn design_col_sql(is_mysql: bool, c: &DesignCol) -> String {
-    let q = |n: &str| {
-        if is_mysql {
-            format!("`{n}`")
-        } else {
-            format!("\"{n}\"")
-        }
-    };
+    let q = |n: &str| if is_mysql { format!("`{n}`") } else { format!("\"{n}\"") };
     let mut seg = format!("{} {}", q(c.name.trim()), design_full_type(c));
     // 列级排序规则：读回来的文本列带显式 COLLATE（如二进制比较用的
     // utf8mb4_bin），丢掉它会让重建出的表换成语句默认序，等值查询与 JOIN
@@ -6756,9 +6581,7 @@ fn design_create_sql(
     excludes: &[DesignExclude],
     rules: &[DesignRule],
 ) -> String {
-    design_create_sql_at(
-        kind, "", table, "", cols, indexes, fks, uniques, checks, options, excludes, rules,
-    )
+    design_create_sql_at(kind, "", table, "", cols, indexes, fks, uniques, checks, options, excludes, rules)
 }
 
 /// [`design_create_sql`] 的带模式版：PG / SQL Server 出 `"public"."cameras"`
@@ -6782,20 +6605,10 @@ fn design_create_sql_at(
     let is_mysql = matches!(kind, mock::DbKind::MySql | mock::DbKind::MariaDb);
     let is_pg = matches!(kind, mock::DbKind::PostgreSql);
     let is_sqlserver = matches!(kind, mock::DbKind::SqlServer);
-    let q = |n: &str| {
-        if is_mysql {
-            format!("`{n}`")
-        } else {
-            format!("\"{n}\"")
-        }
-    };
+    let q = |n: &str| if is_mysql { format!("`{n}`") } else { format!("\"{n}\"") };
     let qual = sql_preview::qualify(kind, schema, table);
     // 「不记录」：PG 的 UNLOGGED 表（创建语句头部）
-    let unlogged = if is_pg && options.unlogged {
-        "UNLOGGED "
-    } else {
-        ""
-    };
+    let unlogged = if is_pg && options.unlogged { "UNLOGGED " } else { "" };
     let mut lines = Vec::new();
     for c in cols {
         lines.push(format!("    {}", design_col_sql(is_mysql, c)));
@@ -6834,10 +6647,7 @@ fn design_create_sql_at(
     let mut tail = String::new();
     if is_mysql {
         if !options.comment.trim().is_empty() {
-            tail.push_str(&format!(
-                " COMMENT='{}'",
-                sql_literal(options.comment.trim())
-            ));
+            tail.push_str(&format!(" COMMENT='{}'", sql_literal(options.comment.trim())));
         }
     } else if is_pg {
         let ff = options.fillfactor.trim();
@@ -6867,11 +6677,7 @@ fn design_create_sql_at(
     }
     if !is_mysql && is_pg {
         for c in cols.iter().filter(|c| !c.comment.is_empty()) {
-            sql.push_str(&format!(
-                "\nCOMMENT ON COLUMN {qual}.{} IS '{}';",
-                q(&c.name),
-                c.comment
-            ));
+            sql.push_str(&format!("\nCOMMENT ON COLUMN {qual}.{} IS '{}';", q(&c.name), c.comment));
         }
     }
     // 索引子页：CREATE TABLE 之后按顺序补 CREATE [UNIQUE] INDEX
@@ -6914,7 +6720,11 @@ fn design_create_sql_at(
     // 「集群」：CLUSTER "table" USING "index"（PG；mock 档直接可执行）
     let cluster_idx = options.cluster.trim();
     if is_pg && !cluster_idx.is_empty() {
-        sql.push_str(&format!("\nCLUSTER {} USING {};", q(table), q(cluster_idx)));
+        sql.push_str(&format!(
+            "\nCLUSTER {} USING {};",
+            q(table),
+            q(cluster_idx)
+        ));
     }
     // 排除约束注释：同上
     if is_pg {
@@ -6961,77 +6771,25 @@ fn design_type_candidates(kind: mock::DbKind) -> &'static [&'static str] {
             "json", "binary", "varbinary",
         ],
         mock::DbKind::PostgreSql => &[
-            "integer",
-            "bigint",
-            "smallint",
-            "serial",
-            "bigserial",
-            "numeric",
-            "decimal",
-            "real",
-            "double precision",
-            "varchar",
-            "character varying",
-            "char",
-            "character",
-            "text",
+            "integer", "bigint", "smallint", "serial", "bigserial",
+            "numeric", "decimal", "real", "double precision",
+            "varchar", "character varying", "char", "character", "text",
             "bytea",
-            "date",
-            "time",
-            "timestamp",
-            "timestamptz",
-            "interval",
-            "boolean",
-            "bool",
-            "json",
-            "jsonb",
-            "uuid",
-            "inet",
-            "cidr",
-            "macaddr",
-            "int4range",
-            "int8range",
-            "numrange",
-            "tsrange",
-            "tstzrange",
-            "daterange",
+            "date", "time", "timestamp", "timestamptz", "interval",
+            "boolean", "bool",
+            "json", "jsonb", "uuid", "inet", "cidr", "macaddr",
+            "int4range", "int8range", "numrange", "tsrange", "tstzrange", "daterange",
         ],
         mock::DbKind::SqlServer => &[
-            "int",
-            "bigint",
-            "smallint",
-            "tinyint",
-            "decimal",
-            "numeric",
-            "float",
-            "real",
-            "money",
-            "smallmoney",
-            "varchar",
-            "char",
-            "text",
-            "nvarchar",
-            "nchar",
-            "ntext",
-            "binary",
-            "varbinary",
-            "image",
-            "date",
-            "time",
-            "datetime",
-            "datetime2",
-            "smalldatetime",
-            "datetimeoffset",
-            "bit",
-            "bool",
-            "xml",
-            "uniqueidentifier",
-            "sql_variant",
+            "int", "bigint", "smallint", "tinyint",
+            "decimal", "numeric", "float", "real", "money", "smallmoney",
+            "varchar", "char", "text", "nvarchar", "nchar", "ntext",
+            "binary", "varbinary", "image",
+            "date", "time", "datetime", "datetime2", "smalldatetime", "datetimeoffset",
+            "bit", "bool",
+            "xml", "uniqueidentifier", "sql_variant",
         ],
-        mock::DbKind::MongoDb => &[
-            "string", "int", "long", "double", "decimal", "bool", "date", "object", "array",
-            "binary", "objectId",
-        ],
+        mock::DbKind::MongoDb => &["string", "int", "long", "double", "decimal", "bool", "date", "object", "array", "binary", "objectId"],
         mock::DbKind::Redis => &["string", "list", "set", "zset", "hash", "stream"],
         // ClickHouse 类型带参数（Decimal / FixedString / DateTime64）与包装
         // （Nullable / LowCardinality / Array），下拉只给基础名，参数自己补
@@ -7046,17 +6804,8 @@ fn design_type_candidates(kind: mock::DbKind) -> &'static [&'static str] {
         mock::DbKind::SQLite => &["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC"],
         // Access 的设计器目前只读（连接恒只读），清单留给后续接入
         mock::DbKind::Access => &[
-            "Text",
-            "Memo",
-            "Number",
-            "Date/Time",
-            "Yes/No",
-            "Currency",
-            "AutoNumber",
-            "OLE Object",
-            "Hyperlink",
-            "Attachment",
-            "GUID",
+            "Text", "Memo", "Number", "Date/Time", "Yes/No", "Currency",
+            "AutoNumber", "OLE Object", "Hyperlink", "Attachment", "GUID",
         ],
         // Snowflake 整数 / 小数都归 NUMBER(p,s)，时间戳按时区语义分三种
         mock::DbKind::Snowflake => &[
@@ -7185,10 +6934,7 @@ pub(crate) fn split_sql_statements(script: &str) -> Vec<String> {
         }
         // MySQL 的 `#` 行注释同样不能拆语句；只在行首认，避免吃掉 PG 的 `#>` 运算符
         if script[i..].starts_with('#') && sql_format::at_line_start(script, i) {
-            let end = script[i..]
-                .find('\n')
-                .map(|p| i + p)
-                .unwrap_or(script.len());
+            let end = script[i..].find('\n').map(|p| i + p).unwrap_or(script.len());
             buf.push_str(&script[i..end]);
             i = end;
             continue;
@@ -7427,10 +7173,7 @@ fn stmt_span_at(text: &str, cursor: usize) -> Option<std::ops::Range<usize>> {
         };
         let span = search + rel..search + rel + stmt.len();
         search = span.end;
-        let dist = span
-            .start
-            .saturating_sub(cursor)
-            .max(cursor.saturating_sub(span.end));
+        let dist = span.start.saturating_sub(cursor).max(cursor.saturating_sub(span.end));
         if dist == 0 {
             return Some(span);
         }
@@ -7446,11 +7189,7 @@ fn stmt_span_at(text: &str, cursor: usize) -> Option<std::ops::Range<usize>> {
 fn execute_query_stmt(
     target: &backend::Target,
     stmt: &str,
-) -> (
-    Option<Vec<Vec<String>>>,
-    Vec<db_types::ColMeta>,
-    Option<String>,
-) {
+) -> (Option<Vec<Vec<String>>>, Vec<db_types::ColMeta>, Option<String>) {
     match target.execute(stmt, target.row_limit()) {
         Ok(out) => {
             let msg = (!out.message.is_empty()).then_some(out.message);
@@ -7515,7 +7254,9 @@ fn local_timestamp() -> String {
 /// "1002" 后面），解析不出再退回字符串比。
 fn compare_cells(a: &str, b: &str, numeric: bool) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    if numeric && let (Ok(x), Ok(y)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+    if numeric
+        && let (Ok(x), Ok(y)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>())
+    {
         return x.partial_cmp(&y).unwrap_or(Ordering::Equal);
     }
     a.cmp(b)
@@ -7677,16 +7418,8 @@ pub(crate) fn fetch_table_page(
         let empty = offset >= page.rows.len();
         return Ok(db_types::SelectPage {
             columns: page.columns,
-            rows: if empty {
-                Vec::new()
-            } else {
-                page.rows[offset..end].to_vec()
-            },
-            keys: if empty {
-                Vec::new()
-            } else {
-                page.keys[offset..end].to_vec()
-            },
+            rows: if empty { Vec::new() } else { page.rows[offset..end].to_vec() },
+            keys: if empty { Vec::new() } else { page.keys[offset..end].to_vec() },
             truncated: false,
         });
     }
@@ -8031,11 +7764,7 @@ impl ObjectsPane {
     /// 滚动容器的真实高度；首帧还没量到（0）时用窗口高度兜底。
     fn view_h(&self) -> f32 {
         let measured = self.scroll.bounds().size.height.as_f32();
-        if measured > 0. {
-            measured
-        } else {
-            self.snap.viewport_h
-        }
+        if measured > 0. { measured } else { self.snap.viewport_h }
     }
 
     /// 行是否选中：框选进行中用实时命中集，否则看快照（当前项 + 已提交的多选）。
@@ -8160,7 +7889,8 @@ impl ObjectsPane {
             }
             let cols_total = (total + per_col - 1) / per_col;
             let col0 = ((x0 - 8.) / GRID_COL_PITCH).floor().max(0.) as usize;
-            let col1 = (((x1 - 8.) / GRID_COL_PITCH).floor().max(0.) as usize + 1).min(cols_total);
+            let col1 = (((x1 - 8.) / GRID_COL_PITCH).floor().max(0.) as usize + 1)
+                .min(cols_total);
             for col in col0..col1 {
                 let left = 8. + col as f32 * GRID_COL_PITCH;
                 if left + OBJ_COL_W < x0 || left > x1 {
@@ -8187,11 +7917,7 @@ impl ObjectsPane {
         let (fg, hover, sel_bg, accent) = (s.fg, s.hover, s.sel_bg, s.accent);
         let selected = self.row_selected(ix);
         let act = Act::Obj(s.path.0, s.path.1, s.path.2, s.path.3, ix);
-        let glyph = if s.is_table {
-            art::Glyph::Table
-        } else {
-            s.icon
-        };
+        let glyph = if s.is_table { art::Glyph::Table } else { s.icon };
         let app = self.app.clone();
         let app_right = app.clone();
         h_flex()
@@ -8230,9 +7956,7 @@ impl ObjectsPane {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |_, _, _, cx| {
-                    let Some(app) = app_right.upgrade() else {
-                        return;
-                    };
+                    let Some(app) = app_right.upgrade() else { return };
                     app.update(cx, |this, cx| this.select_for_context(act, cx));
                 }),
             )
@@ -8265,10 +7989,13 @@ impl ObjectsPane {
                     .w(px(OBJ_COL_W))
                     .flex_none()
                     .gap(px(4.))
-                    .children((col * per_col..((col + 1) * per_col).min(total)).map(|i| {
-                        let (ix, name) = s.visible[i];
-                        self.obj_row(ix, name, cx)
-                    }))
+                    .children(
+                        (col * per_col..((col + 1) * per_col).min(total))
+                            .map(|i| {
+                                let (ix, name) = s.visible[i];
+                                self.obj_row(ix, name, cx)
+                            }),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -8346,7 +8073,11 @@ impl Render for ObjectsPane {
                 })
                 .children(rows)
                 .when(last < total, |s| {
-                    s.child(div().flex_none().h(px((total - last) as f32 * LIST_ROW_H)))
+                    s.child(
+                        div()
+                            .flex_none()
+                            .h(px((total - last) as f32 * LIST_ROW_H)),
+                    )
                 })
                 .into_any_element()
         } else {
@@ -8386,9 +8117,7 @@ impl Render for ObjectsPane {
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
                     window.blur(cx);
-                    let Some(app) = this.app.upgrade() else {
-                        return;
-                    };
+                    let Some(app) = this.app.upgrade() else { return };
                     app.update(cx, |a, _| a.blank_for_context(crate::BlankPane::Objects));
                 }),
             )
@@ -8418,9 +8147,7 @@ impl Render for ObjectsPane {
         // when_some 要求闭包返回同类型，而 context_menu 会换一层包装，
         // 所以这里直接分两条路收成 AnyElement。
         let scrollable = if let Some(a) = self.app.upgrade() {
-            scrollable
-                .context_menu(node_context_menu(a))
-                .into_any_element()
+            scrollable.context_menu(node_context_menu(a)).into_any_element()
         } else {
             scrollable.into_any_element()
         };
@@ -8595,12 +8322,17 @@ fn wheel_apply(
     let max = scroll.max_offset().y.as_f32().max(0.);
     let before = (after - dy).clamp(-max, 0.);
     let measured = scroll.bounds().size.height.as_f32();
-    let view_h = if measured > head_h {
-        measured
-    } else {
-        fallback_h
-    };
-    let (next, off) = wheel_active_row(cur, total, dir, -before, head_h, row_h, view_h, WHEEL_EDGE);
+    let view_h = if measured > head_h { measured } else { fallback_h };
+    let (next, off) = wheel_active_row(
+        cur,
+        total,
+        dir,
+        -before,
+        head_h,
+        row_h,
+        view_h,
+        WHEEL_EDGE,
+    );
     let mut o = scroll.offset();
     o.y = px(-off.min(max));
     scroll.set_offset(o);
@@ -8622,7 +8354,9 @@ fn grid_auto_col_widths(t: &OpenTab) -> Vec<f32> {
                 let v = if disp < order.len() {
                     t.data.get(order[disp]).and_then(|r| r.get(cix))
                 } else {
-                    t.inserted.get(disp - order.len()).and_then(|r| r.get(cix))
+                    t.inserted
+                        .get(disp - order.len())
+                        .and_then(|r| r.get(cix))
                 };
                 if let Some(v) = v {
                     w = w.max(est_text_w(v, 12.));
@@ -8878,7 +8612,9 @@ struct KvState {
 /// SCAN 回的是库内部哈希顺序，列表铺成键名升序（与 ARDM 的 sortByTreeNodes 一致）；
 /// 重排后选中行跟着键名走，续扫时不会跳到别的键上。
 fn sort_key_rows(keys: &mut Vec<redis_driver::KeyMeta>, sel: &mut Option<usize>) {
-    let selected = sel.and_then(|ix| keys.get(ix)).map(|m| m.key.clone());
+    let selected = sel
+        .and_then(|ix| keys.get(ix))
+        .map(|m| m.key.clone());
     keys.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     *sel = selected
         .as_ref()
@@ -8886,7 +8622,10 @@ fn sort_key_rows(keys: &mut Vec<redis_driver::KeyMeta>, sel: &mut Option<usize>)
 }
 
 /// 代码段参数标绿：浅绿填充 + 细框，对应参考界面里待填参数的绿底。
-fn ph_decorations(ranges: &[std::ops::Range<usize>], dark: bool) -> Vec<RangeDecoration> {
+fn ph_decorations(
+    ranges: &[std::ops::Range<usize>],
+    dark: bool,
+) -> Vec<RangeDecoration> {
     let (fill, frame) = if dark {
         (hsla(0.33, 0.35, 0.30, 0.75), hsla(0.33, 0.3, 0.55, 0.8))
     } else {
@@ -9426,10 +9165,9 @@ fn cached_query_rows(
     let mut grouped: Vec<(String, String, String, Vec<&'static str>)> = Vec::new();
     for q in queries {
         let name: &'static str = Box::leak(q.name.clone().into_boxed_str());
-        match grouped
-            .iter_mut()
-            .find(|(c, d, s, _)| *c == q.connection && *d == q.database && *s == q.schema)
-        {
+        match grouped.iter_mut().find(|(c, d, s, _)| {
+            *c == q.connection && *d == q.database && *s == q.schema
+        }) {
             Some((_, _, _, names)) => names.push(name),
             None => grouped.push((
                 q.connection.clone(),
@@ -9459,7 +9197,9 @@ impl DaroApp {
         let theme_ix = store
             .as_ref()
             .and_then(|s| palette::find(&s.theme))
-            .unwrap_or_else(|| palette::index_for_dark(store.as_ref().is_some_and(|s| s.dark)));
+            .unwrap_or_else(|| {
+                palette::index_for_dark(store.as_ref().is_some_and(|s| s.dark))
+            });
         palette::set_active(theme_ix);
         let icon_theme = store.as_ref().map(|s| s.icon_theme).unwrap_or_default();
         icon_theme.activate();
@@ -9509,61 +9249,57 @@ impl DaroApp {
             show_tree,
             conns,
         ) = match store {
-            Some(s) => {
-                // 参考界面习惯：重启后连接一律是关闭态（要手动打开）。
-                // 子树展开态同样不恢复：连接是关着的，留着这些键等于下次
-                // 一打开连接就自动展开一堆库，看着像应用自己点的。
-                // （`expanded` / `visited_dbs` 仍写进存档，只是启动时不读）
-                let conns = s
-                    .connections
-                    .into_iter()
-                    .map(|mut c| {
-                        c.connected = false;
-                        // 生产版不提供演示数据：旧存档里标了 demo 的连接一律失效
-                        c.demo = false;
-                        c
-                    })
-                    .collect::<Vec<_>>();
-                // 连接上挂的分组若不在分组表里（旧版本数据），现场补齐
-                let mut groups = s.groups;
-                for g in conns
-                    .iter()
-                    .map(|c| c.group.clone())
-                    .filter(|g| !g.is_empty())
-                {
-                    if !groups.contains(&g) {
-                        groups.push(g);
+                Some(s) => {
+                    // 参考界面习惯：重启后连接一律是关闭态（要手动打开）。
+                    // 子树展开态同样不恢复：连接是关着的，留着这些键等于下次
+                    // 一打开连接就自动展开一堆库，看着像应用自己点的。
+                    // （`expanded` / `visited_dbs` 仍写进存档，只是启动时不读）
+                    let conns = s
+                        .connections
+                        .into_iter()
+                        .map(|mut c| {
+                            c.connected = false;
+                            // 生产版不提供演示数据：旧存档里标了 demo 的连接一律失效
+                            c.demo = false;
+                            c
+                        })
+                        .collect::<Vec<_>>();
+                    // 连接上挂的分组若不在分组表里（旧版本数据），现场补齐
+                    let mut groups = s.groups;
+                    for g in conns.iter().map(|c| c.group.clone()).filter(|g| !g.is_empty()) {
+                        if !groups.contains(&g) {
+                            groups.push(g);
+                        }
                     }
+                    (
+                        groups,
+                        s.collapsed_groups.into_iter().collect(),
+                        s.starred.into_iter().collect(),
+                        HashSet::new(),
+                        HashSet::new(),
+                        s.conn_colors,
+                        s.list_view,
+                        s.show_info,
+                        s.show_tree,
+                        conns,
+                    )
                 }
-                (
-                    groups,
-                    s.collapsed_groups.into_iter().collect(),
-                    s.starred.into_iter().collect(),
-                    HashSet::new(),
-                    HashSet::new(),
-                    s.conn_colors,
-                    s.list_view,
-                    s.show_info,
-                    s.show_tree,
-                    conns,
-                )
-            }
-            None => {
-                // 首次启动不预置任何连接 / 分组：生产版不提供演示数据
-                (
-                    Vec::new(),
-                    HashSet::new(),
-                    HashSet::new(),
-                    HashSet::new(),
-                    HashSet::new(),
-                    HashMap::new(),
-                    true,
-                    true,
-                    true,
-                    Vec::new(),
-                )
-            }
-        };
+                None => {
+                    // 首次启动不预置任何连接 / 分组：生产版不提供演示数据
+                    (
+                        Vec::new(),
+                        HashSet::new(),
+                        HashSet::new(),
+                        HashSet::new(),
+                        HashSet::new(),
+                        HashMap::new(),
+                        true,
+                        true,
+                        true,
+                        Vec::new(),
+                    )
+                }
+            };
         // 树底部的搜索框（参考界面的「搜索」框）。输入实时过滤树，
         // Change 里把文本镜像进 self.query 驱动重渲染。
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
@@ -9809,7 +9545,10 @@ impl DaroApp {
         // 看不见；普通鼠标又没有水平滚轮，列一多就会被当成「表格不能横滚」。
         // 数据页 / 查询结果 / 设计器各子页 / 对象网格态都用同一套滚动条，
         // 这里统一改常显，任何时候都能一眼看到并拖到右侧的列。
-        Theme::set_scrollbar_mode(gpui_kit::component::scroll::ScrollbarMode::Always, cx);
+        Theme::set_scrollbar_mode(
+            gpui_kit::component::scroll::ScrollbarMode::Always,
+            cx,
+        );
         let p = Palette::of(dark);
         Theme::update(cx, |theme| {
             // 正文统一用设置里的界面字体（默认 Segoe UI：雅黑 UI 在 12px 下
@@ -9925,7 +9664,8 @@ impl DaroApp {
         opts: options_dialog::AppOptions,
         cx: &mut Context<Self>,
     ) {
-        let theme_changed = palette::active_index() != opts.theme.min(palette::THEMES.len() - 1);
+        let theme_changed =
+            palette::active_index() != opts.theme.min(palette::THEMES.len() - 1);
         let font_changed = self.ui_font != opts.ui_font;
         if theme_changed {
             palette::set_active(opts.theme);
@@ -9980,10 +9720,7 @@ impl DaroApp {
 
     fn sel_schema_name(&self) -> Option<&'static str> {
         let (c, s) = (self.sel_conn_ix()?, self.sel.schema()?);
-        let db = self
-            .sel
-            .db()
-            .and_then(|d| catalog::databases(&self.conns[c]).get(d).copied())?;
+        let db = self.sel.db().and_then(|d| catalog::databases(&self.conns[c]).get(d).copied())?;
         catalog::schemas(&self.conns[c], db).get(s).copied()
     }
 
@@ -10032,10 +9769,8 @@ impl DaroApp {
         match ix {
             6 => self.tool_view == Some(ToolView::Users),
             7 => {
-                matches!(
-                    self.tool_view,
-                    Some(ToolView::Tablespace | ToolView::Events)
-                ) || self.other_menu_open
+                matches!(self.tool_view, Some(ToolView::Tablespace | ToolView::Events))
+                    || self.other_menu_open
             }
             _ if self.tool_view.is_some() => false,
             _ => RIBBON[ix].3 == Some(self.display_cat()),
@@ -10146,9 +9881,7 @@ impl DaroApp {
     fn import_db_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let mut touched = false;
         for path in paths {
-            let Some(kind) = db_file_kind(path) else {
-                continue;
-            };
+            let Some(kind) = db_file_kind(path) else { continue };
             let target = path.to_string_lossy().to_string();
             if let Some(ix) = self
                 .conns
@@ -10240,11 +9973,7 @@ impl DaroApp {
     /// 在该行的标签位上挂一个编辑器，全文选中，Enter 提交 / Esc 取消。
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::env::var("DARO_DEBUG").is_ok() {
-            eprintln!(
-                "[dbg] start_rename sel={:?} renaming={:?}",
-                self.sel,
-                self.renaming.is_some()
-            );
+            eprintln!("[dbg] start_rename sel={:?} renaming={:?}", self.sel, self.renaming.is_some());
         }
         if self.renaming.is_some() {
             return;
@@ -10411,8 +10140,7 @@ impl DaroApp {
 
     /// 摘掉某条连接的「载入中」标记。标记键形如 `类别|连接名[|…]`，按第二段比对。
     fn drop_loading(&mut self, conn_name: &str) {
-        self.loading
-            .retain(|k| k.split('|').nth(1) != Some(conn_name));
+        self.loading.retain(|k| k.split('|').nth(1) != Some(conn_name));
     }
 
     fn close_connection(&mut self, ix: usize) {
@@ -10628,28 +10356,20 @@ impl DaroApp {
                 return;
             }
             RefreshTarget::Conn(ix) => {
-                let Some(conn) = self.conns.get(ix).cloned() else {
-                    return;
-                };
+                let Some(conn) = self.conns.get(ix).cloned() else { return };
                 if !conn.connected || !backend::is_real_conn(&conn) {
                     return;
                 }
                 catalog::refresh_databases(&conn);
                 // 只跟着重查这条连接下已经展开的库
-                for db in catalog::databases(&conn)
-                    .iter()
-                    .copied()
-                    .collect::<Vec<_>>()
-                {
+                for db in catalog::databases(&conn).iter().copied().collect::<Vec<_>>() {
                     if self.expanded.contains(&node_key(&conn.name, db)) {
                         Self::refresh_db_catalog(&conn, db, None);
                     }
                 }
             }
             RefreshTarget::Group(gix) => {
-                let Some(group) = self.groups.get(gix).cloned() else {
-                    return;
-                };
+                let Some(group) = self.groups.get(gix).cloned() else { return };
                 for conn in self.conns.iter().filter(|c| c.group == group).cloned() {
                     if conn.connected && backend::is_real_conn(&conn) {
                         catalog::refresh_databases(&conn);
@@ -10657,31 +10377,23 @@ impl DaroApp {
                 }
             }
             RefreshTarget::Db(c, d) => {
-                let Some((conn, db)) = self.refresh_conn_db(c, d) else {
-                    return;
-                };
+                let Some((conn, db)) = self.refresh_conn_db(c, d) else { return };
                 catalog::refresh_databases(&conn);
                 Self::refresh_db_catalog(&conn, db, None);
             }
             RefreshTarget::Schema(c, d, s) => {
-                let Some((conn, db)) = self.refresh_conn_db(c, d) else {
-                    return;
-                };
+                let Some((conn, db)) = self.refresh_conn_db(c, d) else { return };
                 let schema = Self::refresh_schema_name(&conn, db, s);
                 catalog::refresh_schemas(&conn, db);
                 Self::refresh_db_catalog(&conn, db, Some(schema));
             }
             RefreshTarget::Cat(c, d, s, k) => {
-                let Some((conn, db)) = self.refresh_conn_db(c, d) else {
-                    return;
-                };
+                let Some((conn, db)) = self.refresh_conn_db(c, d) else { return };
                 let schema = Self::refresh_schema_name(&conn, db, s);
                 catalog::refresh_objects(&conn, db, schema, k);
             }
             RefreshTarget::Obj(c, d, s, k, o) => {
-                let Some((conn, db)) = self.refresh_conn_db(c, d) else {
-                    return;
-                };
+                let Some((conn, db)) = self.refresh_conn_db(c, d) else { return };
                 let schema = Self::refresh_schema_name(&conn, db, s);
                 catalog::refresh_objects(&conn, db, schema, k);
                 if let Some(table) = catalog::objects(&conn, db, schema, k).get(o).copied() {
@@ -10873,11 +10585,9 @@ impl DaroApp {
     fn selected_object_acts(&self) -> Vec<Act> {
         let path = self.pane_path();
         let (c, d, s, k) = path;
-        if let Some((_, items)) = self
-            .obj_multi
-            .as_ref()
-            .filter(|(p, items)| *p == path && self.sel.obj().is_some_and(|o| items.contains(&o)))
-        {
+        if let Some((_, items)) = self.obj_multi.as_ref().filter(|(p, items)| {
+            *p == path && self.sel.obj().is_some_and(|o| items.contains(&o))
+        }) {
             return items.iter().map(|&o| Act::Obj(c, d, s, k, o)).collect();
         }
         match self.sel {
@@ -11051,9 +10761,7 @@ impl DaroApp {
         s: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(conn) = self.conns.get(c) else {
-            return;
-        };
+        let Some(conn) = self.conns.get(c) else { return };
         let Some(db) = catalog::databases(conn).get(d).copied() else {
             return;
         };
@@ -11298,9 +11006,13 @@ impl DaroApp {
         if same_ctx {
             existing.extend(clip.tables.iter().cloned());
         }
-        let names =
-            table_copy::plan_names(&existing, &clip.tables, table_copy::name_limit(conn.kind));
-        let src_path = (src_conn.kind == DbKind::SQLite).then(|| catalog::sqlite_path(src_conn));
+        let names = table_copy::plan_names(
+            &existing,
+            &clip.tables,
+            table_copy::name_limit(conn.kind),
+        );
+        let src_path =
+            (src_conn.kind == DbKind::SQLite).then(|| catalog::sqlite_path(src_conn));
         let request = table_paste_dialog::PasteRequest {
             source: ctx_label(&clip.conn, &clip.db, &clip.schema),
             target: ctx_label(&conn.name, db, schema),
@@ -11379,7 +11091,12 @@ impl DaroApp {
             .filter_map(|(name, r)| r.err().map(|e| (name, e)))
             .collect();
         if ok > 0 {
-            catalog::invalidate_objects(&batch.dst_conn, &batch.dst_db, &batch.dst_schema, 0);
+            catalog::invalidate_objects(
+                &batch.dst_conn,
+                &batch.dst_db,
+                &batch.dst_schema,
+                0,
+            );
             if let Some(conn) = self.conns.iter().find(|c| c.name == batch.dst_conn) {
                 let _ = catalog::objects(conn, &batch.dst_db, &batch.dst_schema, 0);
             }
@@ -11530,11 +11247,7 @@ impl DaroApp {
             );
             return;
         };
-        let schema = catalog::schemas(conn, db)
-            .get(s)
-            .copied()
-            .unwrap_or("")
-            .to_string();
+        let schema = catalog::schemas(conn, db).get(s).copied().unwrap_or("").to_string();
         if clip.cat == 4 {
             self.paste_saved_queries(&clip, conn.name.clone(), db.to_string(), schema, cx);
             return;
@@ -11576,8 +11289,11 @@ impl DaroApp {
         if same_ctx {
             existing.extend(clip.names.iter().cloned());
         }
-        let planned =
-            table_copy::plan_names(&existing, &clip.names, table_copy::name_limit(conn.kind));
+        let planned = table_copy::plan_names(
+            &existing,
+            &clip.names,
+            table_copy::name_limit(conn.kind),
+        );
         // 真正执行延到帧尾 pump_object_copies：远端库在后台线程跑整段
         // （读定义 + 建副本），内存库在 pump 里同步跑。这里只把任务挂起，
         // 不占用 UI 线程，也不需 window 句柄（沿用泵模式，与表复制一致）。
@@ -11604,8 +11320,16 @@ impl DaroApp {
         for job in jobs {
             // 内存库只活在 UI 线程那条连接上，换线程打开是空库，只能同步跑。
             if !job.dst.background_ok() {
-                let results = object_copy::run_copies(&job.src, &job.dst, &job.items, job.cat);
-                self.object_paste_done(&job.conn_name, &job.db, &job.schema, job.cat, results, cx);
+                let results =
+                    object_copy::run_copies(&job.src, &job.dst, &job.items, job.cat);
+                self.object_paste_done(
+                    &job.conn_name,
+                    &job.db,
+                    &job.schema,
+                    job.cat,
+                    results,
+                    cx,
+                );
                 continue;
             }
             let work = job.clone();
@@ -11656,10 +11380,7 @@ impl DaroApp {
         let noun = CATEGORIES[cat].0;
         self.pane_note = Some(format!("已粘贴创建 {ok} 个{noun}"));
         if !failed.is_empty() {
-            let mut lines = vec![format!(
-                "已粘贴创建 {ok} 个{noun}，{} 个失败：",
-                failed.len()
-            )];
+            let mut lines = vec![format!("已粘贴创建 {ok} 个{noun}，{} 个失败：", failed.len())];
             for (name, err) in failed {
                 lines.push(format!("{name}：{err}"));
             }
@@ -11694,8 +11415,7 @@ impl DaroApp {
             }) else {
                 continue;
             };
-            let copy_name =
-                self.unique_query_name(&conn, &db, &schema, format!("{name}_copy"), &src.sql);
+            let copy_name = self.unique_query_name(&conn, &db, &schema, format!("{name}_copy"), &src.sql);
             let Some(copy_name) = copy_name else {
                 continue;
             };
@@ -11715,9 +11435,7 @@ impl DaroApp {
         }
         // 粘完落到目标「查询」分类，新查询马上出现。
         if let Some(c) = self.conns.iter().position(|x| x.name == conn)
-            && let Some(d) = catalog::databases(&self.conns[c])
-                .iter()
-                .position(|x| *x == db)
+            && let Some(d) = catalog::databases(&self.conns[c]).iter().position(|x| *x == db)
         {
             let s = if schema.is_empty() {
                 NO_SCHEMA
@@ -11752,7 +11470,9 @@ impl DaroApp {
             let existing: Vec<String> = self
                 .saved_queries
                 .iter()
-                .filter(|q| q.connection == conn_name && q.database == db && q.schema == schema)
+                .filter(|q| {
+                    q.connection == conn_name && q.database == db && q.schema == schema
+                })
                 .map(|q| q.name.clone())
                 .collect();
             let planned = table_copy::plan_names(
@@ -11927,7 +11647,12 @@ impl DaroApp {
 
     /// 把「哪个对象的哪种操作」解析成一条真库 DDL。改名时新名空着或和原名
     /// 一样就不算一次操作（不放假任务出去）。
-    fn table_op_job(&self, act: Act, op: table_ops::TableOp, new_name: &str) -> Option<TableOpJob> {
+    fn table_op_job(
+        &self,
+        act: Act,
+        op: table_ops::TableOp,
+        new_name: &str,
+    ) -> Option<TableOpJob> {
         let (conn_name, db, schema, cat, table) = self.object_ref(act)?;
         let kind = table_ops::ObjKind::from_cat(cat)?;
         if !op.applies_to(kind) {
@@ -11989,16 +11714,9 @@ impl DaroApp {
             return;
         };
         let (title, message) = (op.label(kind), op.confirm_text(&job.table, kind));
-        open_confirm(
-            me,
-            dark,
-            title,
-            message,
-            move |app| {
-                app.queue_table_op(job.clone());
-            },
-            cx,
-        );
+        open_confirm(me, dark, title, message, move |app| {
+            app.queue_table_op(job.clone());
+        }, cx);
     }
 
     /// 确认过的操作先排在这里：对话框回调那侧只拿得到 `&mut DaroApp`，
@@ -12188,7 +11906,11 @@ impl DaroApp {
                 cx.entity(),
                 dark,
                 job.op.fail_title(kind),
-                format!("{}「{}」失败：{e}", job.op.label(kind), job.table),
+                format!(
+                    "{}「{}」失败：{e}",
+                    job.op.label(kind),
+                    job.table
+                ),
                 |_| {},
                 cx,
             );
@@ -12453,7 +12175,14 @@ impl DaroApp {
     }
 
     /// 对象节点在展开集合里的键；库 / 模式 / 对象下标越界时返回 None。
-    fn obj_key_of(&self, c: usize, d: usize, s: usize, cat: usize, obj: usize) -> Option<String> {
+    fn obj_key_of(
+        &self,
+        c: usize,
+        d: usize,
+        s: usize,
+        cat: usize,
+        obj: usize,
+    ) -> Option<String> {
         let conn = self.conns.get(c)?;
         let key = self.cat_key_of(conn, d, s, cat)?;
         let db = catalog::databases(conn).get(d).copied()?;
@@ -12488,7 +12217,9 @@ impl DaroApp {
 
     /// 树底的筛选（弹层勾选 + 星标开关）是否有任何生效项。
     fn tree_filter_active(&self) -> bool {
-        self.starred_only || self.tree_active_only || self.tree_type_filters.iter().any(|on| *on)
+        self.starred_only
+            || self.tree_active_only
+            || self.tree_type_filters.iter().any(|on| *on)
     }
 
     /// 连接是否通过弹层筛选。
@@ -12508,7 +12239,9 @@ impl DaroApp {
         if self.starred_only && !self.starred.contains(&conn.name) {
             return false;
         }
-        if self.tree_active_only && !self.opened.iter().any(|t| t.conn_name == conn.name) {
+        if self.tree_active_only
+            && !self.opened.iter().any(|t| t.conn_name == conn.name)
+        {
             return false;
         }
         true
@@ -12590,17 +12323,10 @@ impl DaroApp {
         // 打开对象 = 回到分类视图：工具面板让位给新页签
         self.tool_view = None;
         let Act::Obj(c, d, s, k, o) = act else { return };
-        let Some(conn) = self.conns.get(c) else {
-            return;
-        };
-        let Some(db) = catalog::databases(conn).get(d).copied() else {
-            return;
-        };
+        let Some(conn) = self.conns.get(c) else { return };
+        let Some(db) = catalog::databases(conn).get(d).copied() else { return };
         let schema = catalog::schemas(conn, db).get(s).copied().unwrap_or("");
-        let obj_name = catalog::objects(conn, db, schema, k)
-            .get(o)
-            .copied()
-            .unwrap_or_default();
+        let obj_name = catalog::objects(conn, db, schema, k).get(o).copied().unwrap_or_default();
         // Access 虽然走真驱动，但取数没有服务端分页：页签用整表物化 + 本地筛选
         let remote = backend::is_real_conn(conn) && conn.kind != DbKind::Access;
         let size = if remote { REMOTE_PAGE_SIZE } else { PAGE_SIZE };
@@ -12635,7 +12361,11 @@ impl DaroApp {
             total_where: None,
         });
         let existing = self.opened.iter().position(|t| {
-            t.conn_name == conn.name && t.db == db && t.schema == s && t.cat == k && t.obj == o
+            t.conn_name == conn.name
+                && t.db == db
+                && t.schema == s
+                && t.cat == k
+                && t.obj == o
         });
         if existing.is_none() {
             let data: Vec<db_types::Row> = page.rows.into_iter().map(std::sync::Arc::new).collect();
@@ -12717,15 +12447,11 @@ impl DaroApp {
     fn open_designer(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.tool_view = None;
         let Act::Obj(c, d, s, k, o) = act else { return };
-        let Some(conn) = self.conns.get(c) else {
-            return;
-        };
+        let Some(conn) = self.conns.get(c) else { return };
         if backend::is_read_only(conn.kind) {
             return;
         }
-        let Some(db) = catalog::databases(conn).get(d).copied() else {
-            return;
-        };
+        let Some(db) = catalog::databases(conn).get(d).copied() else { return };
         let conn_name = conn.name.clone();
         if let Some(ix) = self.opened.iter().position(|t| {
             t.design
@@ -12741,10 +12467,7 @@ impl DaroApp {
             return;
         }
         let schema = catalog::schemas(conn, db).get(s).copied().unwrap_or("");
-        let obj = catalog::objects(conn, db, schema, k)
-            .get(o)
-            .copied()
-            .unwrap_or_default();
+        let obj = catalog::objects(conn, db, schema, k).get(o).copied().unwrap_or_default();
         let did = self.next_did;
         self.next_did += 1;
         // 真库的表 / 视图 / 实体化视图：先摆空模型并标「载入中」，由后台反查把真实
@@ -12961,19 +12684,12 @@ impl DaroApp {
     /// 真库表的反查走后台（目录查询是网络往返，不能压在渲染线程上）。
     /// 回执按 did 认领页签：期间页签被关掉就丢弃。
     fn request_design_load(&mut self, did: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.opened.iter().find(|t| t.did == did) else {
-            return;
-        };
+        let Some(tab) = self.opened.iter().find(|t| t.did == did) else { return };
         if !tab.dstate.as_ref().is_some_and(|ds| ds.loading) {
             return;
         }
-        let Some(conn) = self.conns.iter().find(|c| c.name == tab.conn_name) else {
-            return;
-        };
-        let schema = catalog::schemas(conn, tab.db)
-            .get(tab.schema)
-            .copied()
-            .unwrap_or("");
+        let Some(conn) = self.conns.iter().find(|c| c.name == tab.conn_name) else { return };
+        let schema = catalog::schemas(conn, tab.db).get(tab.schema).copied().unwrap_or("");
         let table = catalog::objects(conn, tab.db, schema, tab.cat)
             .get(tab.obj)
             .copied()
@@ -13114,15 +12830,11 @@ impl DaroApp {
         let Act::Obj(c, d, s, k @ (0 | 1 | 2 | 3), _) = act else {
             return;
         };
-        let Some(conn) = self.conns.get(c) else {
-            return;
-        };
+        let Some(conn) = self.conns.get(c) else { return };
         if backend::is_read_only(conn.kind) {
             return;
         }
-        let Some(db) = catalog::databases(conn).get(d).copied() else {
-            return;
-        };
+        let Some(db) = catalog::databases(conn).get(d).copied() else { return };
         let did = self.next_did;
         self.next_did += 1;
         let empty = vec![DesignCol::default()];
@@ -13293,11 +13005,7 @@ impl DaroApp {
 
     /// [RoleState] 按 rid 认领：页签可能在后台回执之前就被关掉。
     fn role_state_mut(opened: &mut [OpenTab], role_id: u64) -> Option<&mut RoleState> {
-        opened
-            .iter_mut()
-            .find(|t| t.rid == role_id)?
-            .rstate
-            .as_mut()
+        opened.iter_mut().find(|t| t.rid == role_id)?.rstate.as_mut()
     }
 
     /// 角色是集群级对象，目录查询与 `ALTER ROLE` 都借当前选中的库执行；
@@ -13514,7 +13222,14 @@ impl DaroApp {
         }
         if let Some(e) = fail {
             let dark = self.dark;
-            open_confirm(cx.entity(), dark, "读取角色属性失败", e, |_| {}, cx);
+            open_confirm(
+                cx.entity(),
+                dark,
+                "读取角色属性失败",
+                e,
+                |_| {},
+                cx,
+            );
         }
         self.spawn_role_editors(role_id, window, cx);
         cx.notify();
@@ -13965,7 +13680,9 @@ impl DaroApp {
                         )
                     })
                     .when(rs.saving, |s| {
-                        s.child(div().text_size(px(12.)).text_color(muted).child("保存中…"))
+                        s.child(
+                            div().text_size(px(12.)).text_color(muted).child("保存中…"),
+                        )
                     })
                     .when_some(invalid, |s, err| {
                         s.child(
@@ -14008,7 +13725,9 @@ impl DaroApp {
                     .justify_center()
                     .items_center()
                     .bg(if active { bg } else { chrome })
-                    .when(!active, |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
+                    .when(!active, |s| {
+                        s.cursor_pointer().hover(move |s| s.bg(hover))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.role_set_sub(role_id, i, cx);
                     }))
@@ -14042,7 +13761,12 @@ impl DaroApp {
     /// [R_FIELD_X] 起、行距 [R_ROW_H]、控件高 [R_FIELD_H]；宽栏 212（名称 /
     /// 两枚口令），窄栏 187（角色 ID / 密码加密 / 连接限制），过期日期 =
     /// 窄栏 + 5 间隔 + 一枚 20×20 的「…」（合计正好等于宽栏）。
-    fn role_general_tab(&self, tab: &OpenTab, subtle: Hsla, cx: &mut Context<Self>) -> AnyElement {
+    fn role_general_tab(
+        &self,
+        tab: &OpenTab,
+        subtle: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.pal();
         let (bg, fg, muted, hover) = (
             to_hsla(p.background),
@@ -14185,15 +13909,12 @@ impl DaroApp {
                 let mut vals: Vec<(String, String)> = vec![("（无）".to_string(), String::new())];
                 vals.extend(PW_HASHES.iter().map(|v| (v.to_string(), v.to_string())));
                 let me = me_enc.clone();
-                pick_menu(
-                    vals,
-                    Rc::new(move |value: String, app: &mut App| {
-                        let me = me.clone();
-                        me.update(app, move |this, cx| {
-                            this.role_set_pw_encryption(role_id, value.clone(), cx)
-                        });
-                    }),
-                )(menu)
+                pick_menu(vals, Rc::new(move |value: String, app: &mut App| {
+                    let me = me.clone();
+                    me.update(app, move |this, cx| {
+                        this.role_set_pw_encryption(role_id, value.clone(), cx)
+                    });
+                }))(menu)
             });
         // 「…」：20×20，贴窄栏右端（间隔 5，合计正好等于宽栏）
         let me_dot = me.clone();
@@ -14217,21 +13938,22 @@ impl DaroApp {
             )
             .dropdown_menu(move |menu, _, _| {
                 let me = me_dot.clone();
-                menu.item(PopupMenuItem::new("输入日期…").on_click({
-                    let m = me.clone();
-                    move |_, _, app_cx| {
-                        m.update(app_cx, |this, cx| this.role_open_date_prompt(role_id, cx));
-                    }
-                }))
-                .item(PopupMenuItem::new("清除（永不过期）").on_click({
-                    let m = me.clone();
-                    move |_, _, app_cx| {
-                        m.update(app_cx, |this, cx| {
-                            this.role_set_until(role_id, String::new());
-                            cx.notify();
-                        });
-                    }
-                }))
+                menu
+                    .item(PopupMenuItem::new("输入日期…").on_click({
+                        let m = me.clone();
+                        move |_, _, app_cx| {
+                            m.update(app_cx, |this, cx| this.role_open_date_prompt(role_id, cx));
+                        }
+                    }))
+                    .item(PopupMenuItem::new("清除（永不过期）").on_click({
+                        let m = me.clone();
+                        move |_, _, app_cx| {
+                            m.update(app_cx, |this, cx| {
+                                this.role_set_until(role_id, String::new());
+                                cx.notify();
+                            });
+                        }
+                    }))
             });
         v_flex()
             .size_full()
@@ -14239,11 +13961,7 @@ impl DaroApp {
             .pt(px(R_TOP))
             .pl(px(R_LABEL_PAD_L))
             .child(row("rname", "角色名称:", field(R_EDIT_NAME, R_FIELD_WIDE)))
-            .child(row(
-                "roid",
-                "角色 ID:",
-                readonly(R_FIELD_NARROW, m.oid.clone()),
-            ))
+            .child(row("roid", "角色 ID:", readonly(R_FIELD_NARROW, m.oid.clone())))
             .child(check("rlogin", "可以登录", R_FLAG_LOGIN, m.can_login))
             .child(row("rpw", "密码:", field(R_EDIT_PW, R_FIELD_WIDE)))
             .child(row(
@@ -14267,7 +13985,12 @@ impl DaroApp {
                     .child(h_flex().ml(px(5.)).flex_none().child(dot))
                     .into_any_element(),
             ))
-            .child(check("rsuper", "超级用户", R_FLAG_SUPER, m.superuser))
+            .child(check(
+                "rsuper",
+                "超级用户",
+                R_FLAG_SUPER,
+                m.superuser,
+            ))
             .child(check(
                 "rcreatedb",
                 "可以创建数据库",
@@ -14356,8 +14079,7 @@ impl DaroApp {
         }
         let change_sql = lines.join("\n");
         // DDL 两栏：基线与工作集各把「这个角色长什么样」从同一套拼装器重建一份
-        let ddl_before =
-            role_design::ddl_script(&rs.baseline, &rs.member_of_base, &rs.members_base);
+        let ddl_before = role_design::ddl_script(&rs.baseline, &rs.member_of_base, &rs.members_base);
         let ddl_after = role_design::ddl_script(&rs.model, &rs.member_of, &rs.members);
 
         // 「更改 | DDL」横条：活动页黑字 + 蓝粗下划线，非活动页灰字浅灰底
@@ -14390,11 +14112,8 @@ impl DaroApp {
                             to_hsla(0x6d6d6d)
                         })
                         .when(active, |s| {
-                            s.border_b_2().border_color(if self.dark {
-                                accent
-                            } else {
-                                to_hsla(0x00a2e8)
-                            })
+                            s.border_b_2()
+                                .border_color(if self.dark { accent } else { to_hsla(0x00a2e8) })
                         })
                         .child(label),
                 )
@@ -14429,24 +14148,30 @@ impl DaroApp {
             let w_after = sql_preview::code_lines_w(&after, gutter_w);
             // id 挂外层（滚动条包一层内层 div，否则 overflow_scrollbar 会拆掉
             // test_support 的观察包装，元素就从测试注册表里消失）
-            let pane = |id: &'static str, rows: &[&str], chg: &[bool], w: f32, order: u64| {
-                div().id(rid(id)).test_support().flex_1().min_w_0().child(
-                    // 双轴 Scrollable 的内容在交叉轴上会被拉伸到视口高，
-                    // 纵向就滚不动；self_start 让内容按自身高度撑开。
-                    div().size_full().self_start().overflow_scrollbar().child(
-                        v_flex().w(px(w)).child(sql_preview::code_block(
-                            rid(&format!("{id}-sql")),
-                            rows,
-                            chg,
-                            gutter_w,
-                            w,
-                            order,
-                            self.dark,
-                            fg,
-                        )),
-                    ),
-                )
-            };
+            let pane =
+                |id: &'static str, rows: &[&str], chg: &[bool], w: f32, order: u64| {
+                    div()
+                        .id(rid(id))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            // 双轴 Scrollable 的内容在交叉轴上会被拉伸到视口高，
+                            // 纵向就滚不动；self_start 让内容按自身高度撑开。
+                            div().size_full().self_start().overflow_scrollbar().child(
+                                v_flex().w(px(w)).child(sql_preview::code_block(
+                                    rid(&format!("{id}-sql")),
+                                    rows,
+                                    chg,
+                                    gutter_w,
+                                    w,
+                                    order,
+                                    self.dark,
+                                    fg,
+                                )),
+                            ),
+                        )
+                };
             v_flex()
                 .id(rid("rsql-ddl"))
                 .test_support()
@@ -14517,18 +14242,20 @@ impl DaroApp {
                         .id(rid("rsql-scroll"))
                         .test_support()
                         .size_full()
-                        .child(div().size_full().self_start().overflow_scrollbar().child(
-                            v_flex().w(px(w)).pt(px(6.)).child(sql_preview::code_block(
-                                rid("rsql-changes-sql"),
-                                &refs,
-                                &[],
-                                0.,
-                                w,
-                                0,
-                                self.dark,
-                                fg,
-                            )),
-                        )),
+                        .child(
+                            div().size_full().self_start().overflow_scrollbar().child(
+                                v_flex().w(px(w)).pt(px(6.)).child(sql_preview::code_block(
+                                    rid("rsql-changes-sql"),
+                                    &refs,
+                                    &[],
+                                    0.,
+                                    w,
+                                    0,
+                                    self.dark,
+                                    fg,
+                                )),
+                            ),
+                        ),
                 )
                 .when(!change_sql.is_empty(), |s| s.child(copy_btn))
                 .into_any_element()
@@ -14650,9 +14377,9 @@ impl DaroApp {
                     .items_center()
                     .bg(if sel { accent } else { bg })
                     .when(!sel, |s| s.hover(move |s| s.bg(hover)))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.role_pick_member(role_id, ix, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.role_pick_member(role_id, ix, cx)
+                    }))
                     .child(
                         div()
                             .w(px(R_MCOL[0]))
@@ -14721,9 +14448,7 @@ impl DaroApp {
         let Some(tab) = self.opened.iter_mut().find(|t| t.did == did) else {
             return;
         };
-        let Some(ds) = tab.dstate.as_mut() else {
-            return;
-        };
+        let Some(ds) = tab.dstate.as_mut() else { return };
         if ds.new_name.as_ref().is_some_and(|n| !n.is_empty()) {
             return;
         }
@@ -14734,21 +14459,17 @@ impl DaroApp {
     /// 打开「新建查询」页签（Ribbon / 文件菜单 / 连接右键菜单共用入口）。
     /// 查询页签不去重：每触发一次就是一张新页签（参考界面同款）。
     /// 运行上下文：优先树选中的连接，否则第一条连接；库跟着树上最后激活的库走。
-    fn open_query_tab(
-        &mut self,
-        conn_ix: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_query_tab(&mut self, conn_ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.tool_view = None;
         let ix = conn_ix
             .or_else(|| self.sel.conn())
             .filter(|i| *i < self.conns.len())
             .unwrap_or(0);
-        let Some(conn) = self.conns.get(ix) else {
-            return;
-        };
-        if matches!(conn.kind, DbKind::MongoDb | DbKind::Redis | DbKind::Access) {
+        let Some(conn) = self.conns.get(ix) else { return };
+        if matches!(
+            conn.kind,
+            DbKind::MongoDb | DbKind::Redis | DbKind::Access
+        ) {
             let why = if conn.kind == DbKind::Access {
                 "Access 连接为只读（纯 Rust 解析库文件），不支持 SQL 查询页".to_string()
             } else {
@@ -14785,10 +14506,7 @@ impl DaroApp {
             None => default_query_context(conn),
         };
         let db0 = dbs.get(db0_ix).copied().unwrap_or("");
-        let schema0 = catalog::schemas(conn, db0)
-            .get(schema0_ix)
-            .copied()
-            .unwrap_or("");
+        let schema0 = catalog::schemas(conn, db0).get(schema0_ix).copied().unwrap_or("");
         let comp_tables: Vec<String> = catalog::objects(conn, db0, schema0, 0)
             .iter()
             .map(|s| s.to_string())
@@ -14890,7 +14608,9 @@ impl DaroApp {
             let focus = editor.focus_handle(cx);
             let app = cx.entity().downgrade();
             cx.intercept_keystrokes(move |ev, window, cx| {
-                if ev.keystroke.key != "tab" || ev.keystroke.modifiers.number_of_modifiers() != 0 {
+                if ev.keystroke.key != "tab"
+                    || ev.keystroke.modifiers.number_of_modifiers() != 0
+                {
                     return;
                 }
                 if !focus.is_focused(window) {
@@ -15516,8 +15236,7 @@ impl DaroApp {
 
     /// 当前生效的格式：用户没手选过就按已载入内容探测。
     fn kv_format(k: &KvState) -> value_format::Format {
-        k.format
-            .unwrap_or_else(|| value_format::detect(&k.value_bytes))
+        k.format.unwrap_or_else(|| value_format::detect(&k.value_bytes))
     }
 
     /// 按当前格式把已载入字节铺进编辑框，并同步高亮语言。
@@ -15536,13 +15255,7 @@ impl DaroApp {
     }
 
     /// 手选格式：内容不变，只换渲染方式与高亮。
-    fn kv_set_format(
-        &mut self,
-        kid: u64,
-        fmt: value_format::Format,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn kv_set_format(&mut self, kid: u64, fmt: value_format::Format, window: &mut Window, cx: &mut Context<Self>) {
         let Some(k) = Self::kv_state_mut(&mut self.opened, kid) else {
             return;
         };
@@ -15625,13 +15338,20 @@ impl DaroApp {
         k.value_loading = false;
         match res {
             Ok(chunk) => {
-                let is_hash = k.value.as_ref().map(|v| v.rtype == "hash").unwrap_or(false);
+                let is_hash = k
+                    .value
+                    .as_ref()
+                    .map(|v| v.rtype == "hash")
+                    .unwrap_or(false);
                 let Some(v) = k.value.as_mut() else { return };
                 if is_hash {
                     // hash：追加新载入的 field，按 field 去重（rehash 期间 HSCAN 可能
                     // 吐出重复项）。表格视图只读渲染 rows，不再需要按行建编辑框。
-                    let existing: HashSet<Vec<u8>> =
-                        v.rows.iter().map(|r| r.field_bytes.clone()).collect();
+                    let existing: HashSet<Vec<u8>> = v
+                        .rows
+                        .iter()
+                        .map(|r| r.field_bytes.clone())
+                        .collect();
                     let mut added = 0usize;
                     for r in chunk.rows {
                         if existing.contains(&r.field_bytes) {
@@ -15644,7 +15364,9 @@ impl DaroApp {
                     let (loaded, total, truncated) =
                         (v.rows.len(), v.total.unwrap_or(0), v.truncated);
                     k.note = Some(if truncated {
-                        format!("已载入 {loaded} 字段（共 {total} 字段），本轮新增 {added}")
+                        format!(
+                            "已载入 {loaded} 字段（共 {total} 字段），本轮新增 {added}"
+                        )
                     } else {
                         format!("已载入全部 {loaded} 字段，本轮新增 {added}")
                     });
@@ -15959,7 +15681,9 @@ impl DaroApp {
         cx.spawn(async move |_, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { redis_driver::delete_keys(&conn_name, &params, db, &[key]) })
+                .spawn(async move {
+                    redis_driver::delete_keys(&conn_name, &params, db, &[key])
+                })
                 .await;
             let _ = handle.update(cx, |_, _window, app| {
                 let Some(ent) = entity.upgrade() else { return };
@@ -16033,7 +15757,9 @@ impl DaroApp {
         cx.spawn(async move |_, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { redis_driver::set_ttl(&conn_name, &params, db, &[key], ttl) })
+                .spawn(async move {
+                    redis_driver::set_ttl(&conn_name, &params, db, &[key], ttl)
+                })
                 .await;
             let _ = handle.update(cx, |_, window, app| {
                 let Some(ent) = entity.upgrade() else { return };
@@ -16133,12 +15859,7 @@ impl DaroApp {
             .px(px(7.))
             .items_center()
             .rounded(px(2.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(if k.done { muted } else { fg })
-                    .child("载入更多"),
-            );
+            .child(div().text_size(px(12.)).text_color(if k.done { muted } else { fg }).child("载入更多"));
         if !k.loading && !k.done {
             more = more
                 .cursor_pointer()
@@ -16309,30 +16030,9 @@ impl DaroApp {
                     .bg(chrome)
                     .border_b_1()
                     .border_color(soft)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .child("键"),
-                    )
-                    .child(
-                        div()
-                            .w(px(48.))
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .child("类型"),
-                    )
-                    .child(
-                        div()
-                            .w(px(48.))
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .child("TTL"),
-                    ),
+                    .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(muted).child("键"))
+                    .child(div().w(px(48.)).flex_none().text_size(px(11.)).text_color(muted).child("类型"))
+                    .child(div().w(px(48.)).flex_none().text_size(px(11.)).text_color(muted).child("TTL")),
             )
             .child(
                 div()
@@ -16392,11 +16092,7 @@ impl DaroApp {
                     .flex_none()
                     .text_size(px(11.5))
                     .text_color(muted)
-                    .child(format!(
-                        "{rtype_label} · TTL {ttl_label}{}{}",
-                        if extra.is_empty() { "" } else { " · " },
-                        extra
-                    )),
+                    .child(format!("{rtype_label} · TTL {ttl_label}{}{}", if extra.is_empty() { "" } else { " · " }, extra)),
             );
             value_head = value_head.child(
                 h_flex()
@@ -16408,9 +16104,9 @@ impl DaroApp {
                     .rounded(px(2.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.kv_delete(kid, window, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.kv_delete(kid, window, cx)
+                    }))
                     .child(art::icon(art::Glyph::Zed(ZedIcon::Trash), 13., muted))
                     .child(div().text_size(px(12.)).text_color(fg).child("删除"))
                     .test_support(),
@@ -16447,13 +16143,15 @@ impl DaroApp {
                         let mut m = menu;
                         for f in value_format::Format::ALL {
                             let ent = me.clone();
-                            m = m.item(PopupMenuItem::new(f.label()).checked(f == fmt).on_click(
-                                move |_, window, app| {
-                                    let _ = ent.update(app, |this, cx| {
-                                        this.kv_set_format(kid, f, window, cx)
-                                    });
-                                },
-                            ));
+                            m = m.item(
+                                PopupMenuItem::new(f.label())
+                                    .checked(f == fmt)
+                                    .on_click(move |_, window, app| {
+                                        let _ = ent.update(app, |this, cx| {
+                                            this.kv_set_format(kid, f, window, cx)
+                                        });
+                                    }),
+                            );
                         }
                         m
                     });
@@ -16498,9 +16196,9 @@ impl DaroApp {
                     .rounded(px(2.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.kv_set_ttl(kid, window, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.kv_set_ttl(kid, window, cx)
+                    }))
                     .child(div().text_size(px(12.)).text_color(fg).child("设置 TTL"))
                     .test_support();
                 let mut save_btn = h_flex()
@@ -16590,15 +16288,20 @@ impl DaroApp {
                             .child(save_btn)
                             .children(more_btn)
                             .child(
-                                div().flex_1().min_w_0().flex().justify_end().child(
-                                    div()
-                                        .truncate()
-                                        .flex_shrink_1()
-                                        .min_w_0()
-                                        .text_size(px(11.5))
-                                        .text_color(muted)
-                                        .child(trunc),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .justify_end()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .flex_shrink_1()
+                                            .min_w_0()
+                                            .text_size(px(11.5))
+                                            .text_color(muted)
+                                            .child(trunc),
+                                    ),
                             )
                             .when_some(note, |s, n| s.child(n)),
                     )
@@ -16788,7 +16491,9 @@ impl DaroApp {
                     .rounded(px(2.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.kv_hash_add_field(kid, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.kv_hash_add_field(kid, cx)
+                    }))
                     .child(art::icon(art::Glyph::Zed(ZedIcon::Plus), 13., muted))
                     .child(div().text_size(px(12.)).text_color(fg).child("新增字段"))
                     .test_support();
@@ -17018,9 +16723,7 @@ impl DaroApp {
     /// 「表 > 查询表...」：新开查询页签，上下文落在表所在的库 / 模式，
     /// 并带出 `SELECT * FROM 限定表名;`（参考界面同款入口）。
     fn query_active_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_table() else {
-            return;
-        };
+        let Some(tab) = self.active_table() else { return };
         if tab.design || tab.query || tab.role || tab.cat != 0 {
             return;
         }
@@ -17049,7 +16752,8 @@ impl DaroApp {
         };
         q.db = db_ix;
         q.schema = tab.schema;
-        q.editor.update(cx, |s, cx| s.set_value(sql, window, cx));
+        q.editor
+            .update(cx, |s, cx| s.set_value(sql, window, cx));
         q.dirty = false;
         cx.notify();
         self.reload_query_completion(qid, cx);
@@ -17130,9 +16834,8 @@ impl DaroApp {
         match &q.ph_decos {
             Some(coll) => coll.set(decos, cx),
             None => {
-                let coll = editor.update(cx, |ed, cx| {
-                    ed.create_range_decorations_collection(decos, cx)
-                });
+                let coll =
+                    editor.update(cx, |ed, cx| ed.create_range_decorations_collection(decos, cx));
                 q.ph_decos = Some(coll);
             }
         }
@@ -17236,8 +16939,7 @@ impl DaroApp {
         let Some(span) = stmt_span_at(&text, cursor) else {
             return;
         };
-        q.editor
-            .update(cx, |ed, cx| ed.set_selected_range(span, cx));
+        q.editor.update(cx, |ed, cx| ed.set_selected_range(span, cx));
         cx.notify();
     }
 
@@ -17269,10 +16971,7 @@ impl DaroApp {
         cx: &mut Context<Self>,
     ) {
         let (label, cur) = if kind.is_combo() {
-            (
-                self.combo_label(qid, kind),
-                self.combo_current_index(qid, kind),
-            )
+            (self.combo_label(qid, kind), self.combo_current_index(qid, kind))
         } else {
             (String::new(), 0)
         };
@@ -17364,12 +17063,7 @@ impl DaroApp {
         match kind {
             QPopup::Conn => self.conns.iter().map(|c| c.name.clone()).collect(),
             QPopup::Db => conn
-                .map(|c| {
-                    catalog::databases(c)
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect()
-                })
+                .map(|c| catalog::databases(c).iter().map(|s| s.to_string()).collect())
                 .unwrap_or_default(),
             QPopup::Schema => conn
                 .and_then(|c| {
@@ -17448,16 +17142,13 @@ impl DaroApp {
                 return;
             };
             let names = Self::combo_filter(self.combo_names(q, kind), &q.combo_needle);
-            let name = q
-                .combo_active
-                .and_then(|i| names.get(i).cloned())
-                .or_else(|| {
-                    if q.combo_active.is_none() {
-                        names.first().cloned()
-                    } else {
-                        None
-                    }
-                });
+            let name = q.combo_active.and_then(|i| names.get(i).cloned()).or_else(|| {
+                if q.combo_active.is_none() {
+                    names.first().cloned()
+                } else {
+                    None
+                }
+            });
             name.map(|n| (kind, n))
         };
         if let Some((kind, name)) = pick {
@@ -17573,10 +17264,7 @@ impl DaroApp {
         };
         let db = catalog::databases(&conn).get(db_ix).copied().unwrap_or("");
         let schema = if catalog::has_schemas(conn.kind) {
-            catalog::schemas(&conn, db)
-                .get(schema_ix)
-                .copied()
-                .unwrap_or("public")
+            catalog::schemas(&conn, db).get(schema_ix).copied().unwrap_or("public")
         } else {
             ""
         };
@@ -17611,10 +17299,7 @@ impl DaroApp {
             return;
         };
         let schema = if catalog::has_schemas(conn.kind) {
-            catalog::schemas(&conn, db)
-                .get(s)
-                .copied()
-                .unwrap_or("public")
+            catalog::schemas(&conn, db).get(s).copied().unwrap_or("public")
         } else {
             ""
         };
@@ -17688,8 +17373,7 @@ impl DaroApp {
                 q.schema = schema_ix;
             }
         }
-        q.editor
-            .update(cx, |s, cx| s.set_value(sq.sql.clone(), window, cx));
+        q.editor.update(cx, |s, cx| s.set_value(sq.sql.clone(), window, cx));
         q.dirty = false;
         cx.notify();
         // 保存的查询可能挂在别的库 / 模式：补全上下文跟着切过去
@@ -17763,7 +17447,12 @@ impl DaroApp {
         let content = match sql_assoc::read_sql_text(&path) {
             Ok(c) => c,
             Err(e) => {
-                prompt_dialog::open_notice(self.dark, "打开 SQL 文件", e, cx);
+                prompt_dialog::open_notice(
+                    self.dark,
+                    "打开 SQL 文件",
+                    e,
+                    cx,
+                );
                 return;
             }
         };
@@ -17792,10 +17481,7 @@ impl DaroApp {
         if t.query {
             let q = t.qstate.as_ref()?;
             let database = catalog::databases(conn).get(q.db).copied().unwrap_or("");
-            let schema = catalog::schemas(conn, database)
-                .get(q.schema)
-                .copied()
-                .unwrap_or("");
+            let schema = catalog::schemas(conn, database).get(q.schema).copied().unwrap_or("");
             let sql = q.editor.read(cx).value().to_string();
             // 页签标题带「*」脏标记和「查询-N」序号，默认名沿用标题但不带星号
             let name = self.tab_label(t).trim_start_matches('*').to_string();
@@ -17868,9 +17554,7 @@ impl DaroApp {
     ) -> Option<Act> {
         let c = self.conns.iter().position(|x| x.name == connection)?;
         let conn = &self.conns[c];
-        let d = catalog::databases(conn)
-            .iter()
-            .position(|x| *x == database)?;
+        let d = catalog::databases(conn).iter().position(|x| *x == database)?;
         let s = if schema.is_empty() {
             NO_SCHEMA
         } else {
@@ -17979,8 +17663,7 @@ impl DaroApp {
                 object: name,
                 design,
             } => {
-                let Some(act) =
-                    self.act_for_names(&connection, &database, &schema, category, &name)
+                let Some(act) = self.act_for_names(&connection, &database, &schema, category, &name)
                 else {
                     let dark = self.dark;
                     prompt_dialog::open_notice(
@@ -18006,13 +17689,7 @@ impl DaroApp {
     /// 运行（查询页签）：带选区时只跑选区，否则跑整篇。
     /// 按顶层分号逐条执行：真库在后台线程另开一条连接跑（界面不冻结，
     /// 「停止」能掐断正在跑的语句），内存库与演示连接沿用同步路径。
-    fn query_run(
-        &mut self,
-        qid: u64,
-        selected_only: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn query_run(&mut self, qid: u64, selected_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         if Self::query_running(&self.opened, qid) {
             // 上一轮还在跑：重复点击直接忽略（工具条的运行钮此时也是灰的）
             return;
@@ -18069,8 +17746,8 @@ impl DaroApp {
             self.query_run_current(qid, window, cx);
             return;
         }
-        let selected_only =
-            Self::query_state_mut(&mut self.opened, qid).is_some_and(|q| q.has_selection);
+        let selected_only = Self::query_state_mut(&mut self.opened, qid)
+            .is_some_and(|q| q.has_selection);
         self.query_run(qid, selected_only, window, cx);
     }
 
@@ -18110,11 +17787,15 @@ impl DaroApp {
         q.finished_at = None;
         q.result_sub = 0;
         let continue_on_error = q.continue_on_error;
-        let target = self.conns.iter().find(|c| c.name == q.conn).and_then(|c| {
-            let db = catalog::databases(c).get(q.db).copied().unwrap_or("");
-            let schema = catalog::schemas(c, db).get(q.schema).copied().unwrap_or("");
-            backend::Target::of(c, db, schema)
-        });
+        let target = self
+            .conns
+            .iter()
+            .find(|c| c.name == q.conn)
+            .and_then(|c| {
+                let db = catalog::databases(c).get(q.db).copied().unwrap_or("");
+                let schema = catalog::schemas(c, db).get(q.schema).copied().unwrap_or("");
+                backend::Target::of(c, db, schema)
+            });
         if let Some(t) = target.as_ref().filter(|t| t.background_ok()) {
             let t = t.clone();
             self.query_run_background(qid, stmts, t, false, continue_on_error, window, cx);
@@ -18344,9 +18025,7 @@ impl DaroApp {
                 })
                 .await;
             let _ = win.update(cx, |_, window, app| {
-                let Some(entity) = entity.upgrade() else {
-                    return;
-                };
+                let Some(entity) = entity.upgrade() else { return };
                 entity.update(app, |a, cx| {
                     if let Some(tx) = tx {
                         if let Some(t) = a.opened.iter_mut().find(|t| t.rid == qid) {
@@ -18445,7 +18124,10 @@ impl DaroApp {
                     .unwrap_or("")
                     .to_string();
                 for o in &outcomes {
-                    let ok = o.message.as_ref().map_or(true, |m| !m.starts_with("错误"));
+                    let ok = o
+                        .message
+                        .as_ref()
+                        .map_or(true, |m| !m.starts_with("错误"));
                     let rows = o.result.as_ref().map(|r| r.len()).unwrap_or(0);
                     hist_entries.push(history::HistoryEntry {
                         id: self.next_hist_id(),
@@ -18544,10 +18226,7 @@ impl DaroApp {
             } else {
                 log.push_str("> 演示数据：写操作未执行\n");
             }
-            log.push_str(&format!(
-                "> 查询时间: {}\n\n",
-                query_secs_text(o.elapsed_ms)
-            ));
+            log.push_str(&format!("> 查询时间: {}\n\n", query_secs_text(o.elapsed_ms)));
         }
         log.push_str(&notes);
         q.log.update(cx, |s, cx| s.set_value(log, window, cx));
@@ -18754,9 +18433,7 @@ impl DaroApp {
 
     /// 按住左键划过结果格子：选区焦点跟手（从行首槽起拖时整行扩）。
     fn query_cell_hover(&mut self, r: usize, c: usize, cx: &mut Context<Self>) {
-        let Some(d) = self.query_grid_drag else {
-            return;
-        };
+        let Some(d) = self.query_grid_drag else { return };
         let Some(t) = self.opened.iter_mut().find(|t| t.qid == d.qid) else {
             return;
         };
@@ -18817,9 +18494,7 @@ impl DaroApp {
             return;
         };
         let Some(o) = q.outcomes.get(oi) else { return };
-        let Some(rows) = o.result.as_ref() else {
-            return;
-        };
+        let Some(rows) = o.result.as_ref() else { return };
         let ncols = o.columns.len();
         if rows.is_empty() || ncols == 0 {
             return;
@@ -18848,7 +18523,10 @@ impl DaroApp {
         let text = lines.join("\n");
         self.grid_clip = Some(GridClip {
             text: text.clone(),
-            cols: o.columns[c0..=c1].iter().map(|c| c.name.clone()).collect(),
+            cols: o.columns[c0..=c1]
+                .iter()
+                .map(|c| c.name.clone())
+                .collect(),
         });
         // 复制了单元格，对象级剪贴板就让位：Navicat 里两者共用一个剪贴板
         self.table_clip = None;
@@ -18893,9 +18571,7 @@ impl DaroApp {
             return; // 消息 / 摘要页不能固定
         };
         let next = q.pin_counter + 1;
-        let Some(o) = q.outcomes.get_mut(oi) else {
-            return;
-        };
+        let Some(o) = q.outcomes.get_mut(oi) else { return };
         if o.pinned {
             o.pinned = false;
             o.pin_seq = 0;
@@ -18979,16 +18655,15 @@ impl DaroApp {
             if ds.edits[r][f].is_some() {
                 continue;
             }
-            let state = cx.new(|cx| InputState::new(window, cx).placeholder(ph.to_string()));
+            let state =
+                cx.new(|cx| InputState::new(window, cx).placeholder(ph.to_string()));
             state.update(cx, |s, cx| s.set_value(val, window, cx));
             cx.subscribe(&state, move |this, input, ev: &InputEvent, cx| {
                 let InputEvent::Change = ev else { return };
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 let text = input.read(cx).value().to_string();
                 if let Some(col) = ds.cols.get_mut(r) {
                     match f {
@@ -19063,9 +18738,7 @@ impl DaroApp {
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 let text = input.read(cx).value().to_string();
                 if let Some(idx) = ds.indexes.get_mut(r) {
                     match f {
@@ -19097,9 +18770,7 @@ impl DaroApp {
     fn sync_design_index_name_edits(&self, window: &mut Window, cx: &mut Context<Self>) {
         let mut stale: Vec<(Entity<InputState>, String)> = Vec::new();
         for tab in &self.opened {
-            let Some(ds) = tab.dstate.as_ref() else {
-                continue;
-            };
+            let Some(ds) = tab.dstate.as_ref() else { continue };
             for (r, idx) in ds.indexes.iter().enumerate() {
                 let Some(Some(edit)) = ds.index_edits.get(r).map(|edits| edits[0].clone()) else {
                     continue;
@@ -19217,13 +18888,7 @@ impl DaroApp {
     }
 
     /// 索引方法下拉：写回显示名（B-Tree / Hash / GiST / GIN / BRIN / SP-GiST）。
-    fn design_set_index_method(
-        &mut self,
-        did: u64,
-        row: usize,
-        method: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn design_set_index_method(&mut self, did: u64, row: usize, method: String, cx: &mut Context<Self>) {
         if let Some(ds) = self
             .opened
             .iter_mut()
@@ -19242,13 +18907,7 @@ impl DaroApp {
     /// 「索引类型」列：MySQL 是 NORMAL / UNIQUE / FULLTEXT / SPATIAL，
     /// 其余方言只有 NORMAL / UNIQUE。顺带把 `unique` 位同步好——
     /// 建表 SQL 与后续只认这一个开关的地方都靠它。
-    fn design_set_index_kind(
-        &mut self,
-        did: u64,
-        row: usize,
-        kind: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn design_set_index_kind(&mut self, did: u64, row: usize, kind: String, cx: &mut Context<Self>) {
         if let Some(ds) = self
             .opened
             .iter_mut()
@@ -19266,13 +18925,7 @@ impl DaroApp {
     }
 
     /// 唯一键 / 并发两列的勾选。
-    fn design_toggle_index_flag(
-        &mut self,
-        did: u64,
-        row: usize,
-        unique: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn design_toggle_index_flag(&mut self, did: u64, row: usize, unique: bool, cx: &mut Context<Self>) {
         if let Some(ds) = self
             .opened
             .iter_mut()
@@ -19288,11 +18941,7 @@ impl DaroApp {
                     // MySQL 的 FULLTEXT / SPATIAL 不掺和。
                     let k = idx.kind.trim().to_ascii_uppercase();
                     if !matches!(k.as_str(), "FULLTEXT" | "SPATIAL") {
-                        idx.kind = if idx.unique {
-                            "UNIQUE".into()
-                        } else {
-                            "NORMAL".into()
-                        };
+                        idx.kind = if idx.unique { "UNIQUE".into() } else { "NORMAL".into() };
                     }
                 } else {
                     idx.concurrent = !idx.concurrent;
@@ -19366,18 +19015,14 @@ impl DaroApp {
                     .map(|c| c.kind);
                 let (current, list): (String, Vec<String>) = match target {
                     PickTarget::FkSchema => (
-                        d.fks
-                            .get(row)
-                            .map(|f| f.ref_schema.clone())
-                            .unwrap_or_default(),
-                        fk_schema_candidates(kind.unwrap_or(mock::DbKind::MySql), &t.db.clone()),
+                        d.fks.get(row).map(|f| f.ref_schema.clone()).unwrap_or_default(),
+                        fk_schema_candidates(
+                            kind.unwrap_or(mock::DbKind::MySql),
+                            &t.db.clone(),
+                        ),
                     ),
                     PickTarget::FkRefTable => {
-                        let cur = d
-                            .fks
-                            .get(row)
-                            .map(|f| f.ref_table.clone())
-                            .unwrap_or_default();
+                        let cur = d.fks.get(row).map(|f| f.ref_table.clone()).unwrap_or_default();
                         // 按已输入文本过滤（参考图是输入 + 下拉联动）
                         let needle = cur.trim().to_ascii_lowercase();
                         let tables: Vec<String> = self.fk_ref_tables(did);
@@ -19392,17 +19037,11 @@ impl DaroApp {
                         (cur, list)
                     }
                     PickTarget::FkOnDelete => (
-                        d.fks
-                            .get(row)
-                            .map(|f| f.on_delete.clone())
-                            .unwrap_or_default(),
+                        d.fks.get(row).map(|f| f.on_delete.clone()).unwrap_or_default(),
                         FK_ACTIONS.iter().map(|s| s.to_string()).collect(),
                     ),
                     _ => (
-                        d.fks
-                            .get(row)
-                            .map(|f| f.on_update.clone())
-                            .unwrap_or_default(),
+                        d.fks.get(row).map(|f| f.on_update.clone()).unwrap_or_default(),
                         FK_ACTIONS.iter().map(|s| s.to_string()).collect(),
                     ),
                 };
@@ -19648,11 +19287,7 @@ impl DaroApp {
         let anchor_x = window.bounds().origin.x
             + px(DESIGN_PAGE_X + D_GUTTER_W + (0..7).map(cw).sum::<f32>() + 6.);
         let anchor_y = window.bounds().origin.y
-            + px(DESIGN_PAGE_Y
-                + D_TOOLBAR_H
-                + D_TABBAR_H
-                + 6.
-                + D_HEADER_H
+            + px(DESIGN_PAGE_Y + D_TOOLBAR_H + D_TABBAR_H + 6. + D_HEADER_H
                 + (row as f32 + 1.) * D_ROW_EXTENT
                 + 3.);
         // 无边框小窗（参考图形态：白底细边、没有系统标题栏按钮）
@@ -19834,13 +19469,10 @@ impl DaroApp {
                 .copied()
                 .unwrap_or(D_CHECK_WIDTHS[ix])
         };
-        let anchor_x = window.bounds().origin.x + px(DESIGN_PAGE_X + D_GUTTER_W + cw(0) + 6.);
+        let anchor_x = window.bounds().origin.x
+            + px(DESIGN_PAGE_X + D_GUTTER_W + cw(0) + 6.);
         let anchor_y = window.bounds().origin.y
-            + px(DESIGN_PAGE_Y
-                + D_TOOLBAR_H
-                + D_TABBAR_H
-                + 6.
-                + D_HEADER_H
+            + px(DESIGN_PAGE_Y + D_TOOLBAR_H + D_TABBAR_H + 6. + D_HEADER_H
                 + (row as f32 + 1.) * D_ROW_EXTENT
                 + 3.);
         // 无边框小窗（参考图形态）
@@ -19946,9 +19578,7 @@ impl DaroApp {
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 let text = input.read(cx).value().to_string();
                 match f {
                     0 => ds.options.owner = text,
@@ -20015,9 +19645,7 @@ impl DaroApp {
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 let text = input.read(cx).value().to_string();
                 if let Some(ck) = ds.checks.get_mut(r) {
                     match f {
@@ -20086,9 +19714,7 @@ impl DaroApp {
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 // 行号按编辑器实体反查：删行后行号会平移，捕获的下标会写错行
                 let Some(r) = ds
                     .param_edits
@@ -20259,7 +19885,12 @@ impl DaroApp {
     }
 
     /// 视图「高级」：检查选项下拉写回（LOCAL / CASCADED，空 = 不写）。
-    fn design_set_view_check_option(&mut self, did: u64, value: String, cx: &mut Context<Self>) {
+    fn design_set_view_check_option(
+        &mut self,
+        did: u64,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ds) = self
             .opened
             .iter_mut()
@@ -20308,7 +19939,12 @@ impl DaroApp {
     }
 
     /// 切换检查的「无继承」
-    fn design_toggle_check_no_inherit(&mut self, did: u64, row: usize, cx: &mut Context<Self>) {
+    fn design_toggle_check_no_inherit(
+        &mut self,
+        did: u64,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ds) = self
             .opened
             .iter_mut()
@@ -20491,11 +20127,7 @@ impl DaroApp {
             && let Some(p) = d.popup.as_mut()
         {
             p.sel = ix;
-            p.open_row = if p.open_row == Some(ix) {
-                None
-            } else {
-                Some(ix)
-            };
+            p.open_row = if p.open_row == Some(ix) { None } else { Some(ix) };
             cx.notify();
         }
     }
@@ -20516,7 +20148,12 @@ impl DaroApp {
     }
 
     /// MySQL 字段对话框的 +：末尾追加一行空字段并直接展开候选列
-    fn design_index_rows_add(&mut self, did: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn design_index_rows_add(
+        &mut self,
+        did: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(t) = self.opened.iter_mut().find(|t| t.did == did)
             && let Some(d) = t.dstate.as_mut()
             && let Some(p) = d.popup.as_mut()
@@ -20587,7 +20224,12 @@ impl DaroApp {
     }
 
     /// 确定：把勾选的列按列表顺序拼成 `a, b, c` 写回模型
-    fn design_popup_commit(&mut self, did: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn design_popup_commit(
+        &mut self,
+        did: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.popup_drag = None;
         let Some(t) = self.opened.iter_mut().find(|t| t.did == did) else {
             return;
@@ -20614,7 +20256,9 @@ impl DaroApp {
             return;
         }
         // MySQL 的「字段」对话框：行顺序即列序，空行（没选列）跳过
-        if p.target == PickTarget::IndexCols && p.rows.is_some() {
+        if p.target == PickTarget::IndexCols
+            && p.rows.is_some()
+        {
             let old: Vec<IndexField> = d
                 .indexes
                 .get(p.row)
@@ -20776,8 +20420,7 @@ impl DaroApp {
             .copied()
             .unwrap_or(D_MY_INDEX_WIDTHS[0]);
         let left = D_GUTTER_W + name_w_grid - 8.;
-        let top =
-            D_TOOLBAR_H + D_TABBAR_H + D_HEADER_H + (popup.row + 1) as f32 * D_ROW_EXTENT + 1.;
+        let top = D_TOOLBAR_H + D_TABBAR_H + D_HEADER_H + (popup.row + 1) as f32 * D_ROW_EXTENT + 1.;
         let open_row = popup.open_row.filter(|r| *r < rows.len());
         let drop_want = 168.;
         let need_h = open_row
@@ -20847,11 +20490,9 @@ impl DaroApp {
                     .cursor_pointer()
                     .when(selected, |s| s.bg(bg))
                     .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.design_index_row_select(did, ix, cx)
-                        }),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.design_index_row_select(did, ix, cx)
+                    }))
                     .test_support()
                     .child(
                         // 行首槽：选中行铺浅蓝 + 左端强调条（参考界面在槽的左边）
@@ -20948,8 +20589,7 @@ impl DaroApp {
 
         // 名称下拉：贴在当前行名称格下缘，候选 = 本表全部列。整体收在浮层里
         // （下方放不下就翻到当前行上方），别压住底边和底栏。
-        let dropdown =
-            open_row.map(|r| {
+        let dropdown = open_row.map(|r| {
                 let cur = rows.get(r).cloned().unwrap_or_default();
                 let top_below = 30. + (r as f32 + 1.) * rh;
                 let below = (h - 32. - top_below).max(0.);
@@ -20973,27 +20613,30 @@ impl DaroApp {
                     .border_color(border)
                     .shadow_lg()
                     // 滚动条包一层：外层留 id / test-support，内层管滚动
-                    .child(v_flex().h_full().overflow_y_scrollbar().children(
-                        popup.cands.iter().map(|name| {
-                            let is_cur = *name == cur;
-                            let name = name.clone();
-                            let label = name.clone();
-                            h_flex()
-                                .id(rid(&format!("idx-pick/{name}")))
-                                .h(px(22.))
-                                .flex_none()
-                                .items_center()
-                                .px(px(8.))
-                                .cursor_pointer()
-                                .when(is_cur, |s| s.bg(selection))
-                                .hover(move |s| s.bg(hover))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.design_index_row_pick(did, r, name.clone(), cx)
-                                }))
-                                .test_support()
-                                .child(div().text_size(px(12.)).text_color(fg).child(label))
-                        }),
-                    ))
+                    .child(
+                        v_flex()
+                            .h_full()
+                            .overflow_y_scrollbar()
+                            .children(popup.cands.iter().map(|name| {
+                                let is_cur = *name == cur;
+                                let name = name.clone();
+                                let label = name.clone();
+                                h_flex()
+                                    .id(rid(&format!("idx-pick/{name}")))
+                                    .h(px(22.))
+                                    .flex_none()
+                                    .items_center()
+                                    .px(px(8.))
+                                    .cursor_pointer()
+                                    .when(is_cur, |s| s.bg(selection))
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.design_index_row_pick(did, r, name.clone(), cx)
+                                    }))
+                                    .test_support()
+                                    .child(div().text_size(px(12.)).text_color(fg).child(label))
+                            })),
+                    )
             });
 
         let icon_btn = |id: &'static str, glyph: art::Glyph, color: Hsla| {
@@ -21029,15 +20672,11 @@ impl DaroApp {
                     ),
             )
             .child(
-                icon_btn(
-                    "dpopup-add",
-                    art::Glyph::Asset("TB_New"),
-                    to_hsla(D_ICON_ADD),
-                )
-                .test_support()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.design_index_rows_add(did, window, cx)
-                })),
+                icon_btn("dpopup-add", art::Glyph::Asset("TB_New"), to_hsla(D_ICON_ADD))
+                    .test_support()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.design_index_rows_add(did, window, cx)
+                    })),
             )
             .child(
                 icon_btn(
@@ -21046,9 +20685,9 @@ impl DaroApp {
                     to_hsla(0xd9534f),
                 )
                 .test_support()
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.design_index_rows_remove(did, cx)),
-                ),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.design_index_rows_remove(did, cx)
+                })),
             )
             .child(div().flex_1())
             .child(
@@ -21060,8 +20699,9 @@ impl DaroApp {
             )
             .child(div().w(px(6.)))
             .child(
-                crate::ui::secondary_button("dpopup-cancel", "取消")
-                    .on_click(cx.listener(move |this, _, _, cx| this.design_popup_cancel(did, cx))),
+                crate::ui::secondary_button("dpopup-cancel", "取消").on_click(
+                    cx.listener(move |this, _, _, cx| this.design_popup_cancel(did, cx)),
+                ),
             );
 
         // 右下角抓手：斜向缩放，三个小点当视觉提示（拖动期间靠整页捕获层跟手）
@@ -21150,8 +20790,8 @@ impl DaroApp {
                 .child(
                     crate::ui::primary_button("dpopup-ok", "确定", self.dark, cx).on_click(
                         cx.listener(move |this, _, window, cx| {
-                            this.design_popup_commit(did, window, cx)
-                        }),
+                        this.design_popup_commit(did, window, cx)
+                    }),
                     ),
                 )
                 .child(
@@ -21177,26 +20817,28 @@ impl DaroApp {
                 .border_color(border)
                 .shadow_lg()
                 .child(
-                    div().p(px(8.)).child(
-                        div()
-                            .h(px(if popup.target == PickTarget::FkComment {
-                                300.
-                            } else {
-                                140.
-                            }))
-                            .w_full()
-                            .rounded(px(2.))
-                            .border_1()
-                            .border_color(border)
-                            .p(px(4.))
-                            .child(
-                                Textarea::new(&state)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .h_full()
-                                    .text_size(px(12.)),
-                            ),
-                    ),
+                    div()
+                        .p(px(8.))
+                        .child(
+                            div()
+                                .h(px(if popup.target == PickTarget::FkComment {
+                                    300.
+                                } else {
+                                    140.
+                                }))
+                                .w_full()
+                                .rounded(px(2.))
+                                .border_1()
+                                .border_color(border)
+                                .p(px(4.))
+                                .child(
+                                    Textarea::new(&state)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .h_full()
+                                        .text_size(px(12.)),
+                                ),
+                        ),
                 )
                 .child(footer)
                 .into_any_element();
@@ -21354,246 +20996,248 @@ impl DaroApp {
                 .into_any_element()
         };
 
-        let body =
-            if is_fk_check {
-                // 参考图的行结构：小行首槽（选中行浅蓝 + 强调条）/ 勾选列 / 名称列，
-                // 行间 F0F0F0 分隔线；选中行不铺整行浅蓝
-                v_flex()
-                    .id("dpopup-list")
-                    .flex_1()
-                    .min_h_0()
-                    .max_h(px(301.))
-                    .overflow_y_scrollbar()
-                    .children(popup.items.iter().enumerate().map(|(ix, (name, on))| {
-                        let selected = popup.sel == ix;
-                        h_flex()
-                            .id(rid(&format!("dpopup/{ix}")))
-                            .h(px(23.))
-                            .flex_none()
-                            .border_b_1()
-                            .border_color(to_hsla(p.border_soft))
-                            .cursor_pointer()
-                            .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.design_popup_toggle(did, ix, cx)
-                            }))
-                            .test_support()
-                            .child(
-                                div()
-                                    .w(px(6.))
-                                    .h_full()
-                                    .flex_none()
-                                    .relative()
-                                    .border_r_1()
-                                    .border_color(to_hsla(p.border_soft))
-                                    .when(selected, |s| {
-                                        s.bg(to_hsla(p.selection)).child(
-                                            div()
-                                                .absolute()
-                                                .right_0()
-                                                .top_0()
-                                                .bottom_0()
-                                                .w(px(3.))
-                                                .bg(to_hsla(D_FK_BAR)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(36.))
-                                    .h_full()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .border_r_1()
-                                    .border_color(to_hsla(p.border_soft))
-                                    .child(
-                                        div()
-                                            .size(px(14.))
-                                            .rounded(px(2.))
-                                            .border_1()
-                                            .border_color(if *on {
-                                                to_hsla(p.accent)
-                                            } else {
-                                                to_hsla(p.subtle_foreground)
-                                            })
-                                            .when(*on, |s| s.bg(to_hsla(p.accent)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(*on, |s| {
-                                                s.child(
-                                                    Icon::new(ZedIcon::Check)
-                                                        .with_size(px(10.))
-                                                        .text_color(to_hsla(0xffffff)),
-                                                )
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    .px(px(6.))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(fg)
-                                            .child(name.clone()),
-                                    ),
-                            )
-                            .into_any_element()
-                    }))
-                    .into_any_element()
-            } else {
-                v_flex()
-                    .id("dpopup-list")
-                    .flex_1()
-                    .min_h_0()
-                    .max_h(px(if is_index { 260. } else { 300. }))
-                    .overflow_y_scrollbar()
-                    .children(popup.items.iter().enumerate().map(|(ix, (name, on))| {
-                        let selected = popup.sel == ix;
-                        // 勾上的列：把它的六项参数显示出来（没勾就留空）
-                        let field = idx_fields.iter().find(|f| f.name == *name).filter(|_| *on);
-                        let meta = [
-                            field.map(|f| f.collate_schema.clone()).unwrap_or_default(),
-                            field.map(|f| f.collation.clone()).unwrap_or_default(),
-                            field.map(|f| f.opclass_schema.clone()).unwrap_or_default(),
-                            field.map(|f| f.opclass.clone()).unwrap_or_default(),
-                            field.map(|f| f.sort.clone()).unwrap_or_default(),
-                            field.map(|f| f.nulls.clone()).unwrap_or_default(),
-                        ];
-                        let check = div()
-                            .size(px(13.))
-                            .flex_none()
-                            .rounded(px(2.))
-                            .border_1()
-                            .border_color(if *on { accent } else { muted })
-                            .bg(if *on { accent } else { to_hsla(p.background) })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(*on, |s| {
-                                s.child(
-                                    Icon::new(ZedIcon::Check)
-                                        .with_size(px(10.))
-                                        .text_color(to_hsla(0xffffff)),
-                                )
-                            });
-                        if is_index {
-                            h_flex()
-                                .id(rid(&format!("dpopup/{ix}")))
-                                .h(px(22.))
+        let body = if is_fk_check {
+            // 参考图的行结构：小行首槽（选中行浅蓝 + 强调条）/ 勾选列 / 名称列，
+            // 行间 F0F0F0 分隔线；选中行不铺整行浅蓝
+            v_flex()
+                .id("dpopup-list")
+                .flex_1()
+                .min_h_0()
+                .max_h(px(301.))
+                .overflow_y_scrollbar()
+                .children(popup.items.iter().enumerate().map(|(ix, (name, on))| {
+                    let selected = popup.sel == ix;
+                    h_flex()
+                        .id(rid(&format!("dpopup/{ix}")))
+                        .h(px(23.))
+                        .flex_none()
+                        .border_b_1()
+                        .border_color(to_hsla(p.border_soft))
+                        .cursor_pointer()
+                        .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.design_popup_toggle(did, ix, cx)
+                        }))
+                        .test_support()
+                        .child(
+                            div()
+                                .w(px(6.))
+                                .h_full()
                                 .flex_none()
                                 .relative()
-                                .when(selected, |s| s.bg(to_hsla(p.selection)))
-                                .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.design_popup_toggle(did, ix, cx)
-                                }))
-                                .test_support()
+                                .border_r_1()
+                                .border_color(to_hsla(p.border_soft))
                                 .when(selected, |s| {
-                                    s.child(
+                                    s.bg(to_hsla(p.selection)).child(
                                         div()
                                             .absolute()
-                                            .left_0()
+                                            .right_0()
                                             .top_0()
                                             .bottom_0()
-                                            .w(px(2.))
-                                            .bg(accent),
+                                            .w(px(3.))
+                                            .bg(to_hsla(D_FK_BAR)),
                                     )
-                                })
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w(px(36.))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .border_r_1()
+                                .border_color(to_hsla(p.border_soft))
                                 .child(
                                     div()
-                                        .w(px(idx_cols[0].1))
-                                        .h_full()
-                                        .flex_none()
+                                        .size(px(14.))
+                                        .rounded(px(2.))
+                                        .border_1()
+                                        .border_color(if *on {
+                                            to_hsla(p.accent)
+                                        } else {
+                                            to_hsla(p.subtle_foreground)
+                                        })
+                                        .when(*on, |s| s.bg(to_hsla(p.accent)))
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .border_r_1()
-                                        .border_b_1()
-                                        .border_color(to_hsla(p.border_soft))
-                                        .child(check),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(idx_cols[1].1))
-                                        .h_full()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .px(px(5.))
-                                        .border_r_1()
-                                        .border_b_1()
-                                        .border_color(to_hsla(p.border_soft))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(12.))
-                                                .text_color(fg)
-                                                .child(name.clone()),
-                                        ),
-                                )
-                                .children(meta.iter().enumerate().map(|(k, v)| {
-                                    div()
-                                        .w(px(idx_cols[k + 2].1))
-                                        .h_full()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .px(px(5.))
-                                        .border_r_1()
-                                        .border_b_1()
-                                        .border_color(to_hsla(p.border_soft))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(12.))
-                                                .text_color(muted)
-                                                .child(v.clone()),
-                                        )
-                                }))
-                                .into_any_element()
-                        } else {
-                            h_flex()
-                                .id(rid(&format!("dpopup/{ix}")))
-                                .h(px(22.))
-                                .flex_none()
+                                        .when(*on, |s| {
+                                            s.child(
+                                                Icon::new(ZedIcon::Check)
+                                                    .with_size(px(10.))
+                                                    .text_color(to_hsla(0xffffff)),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h_full()
+                                .flex()
                                 .items_center()
                                 .px(px(6.))
-                                .gap(px(6.))
-                                .when(selected, |s| s.bg(to_hsla(p.selection)))
-                                .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.design_popup_toggle(did, ix, cx)
-                                }))
-                                .test_support()
-                                .child(check)
                                 .child(
                                     div()
-                                        .w(px(150.))
                                         .min_w_0()
                                         .truncate()
                                         .text_size(px(12.))
                                         .text_color(fg)
                                         .child(name.clone()),
+                                ),
+                        )
+                        .into_any_element()
+                }))
+                .into_any_element()
+        } else {
+        v_flex()
+            .id("dpopup-list")
+            .flex_1()
+            .min_h_0()
+            .max_h(px(if is_index { 260. } else { 300. }))
+            .overflow_y_scrollbar()
+            .children(popup.items.iter().enumerate().map(|(ix, (name, on))| {
+                let selected = popup.sel == ix;
+                // 勾上的列：把它的六项参数显示出来（没勾就留空）
+                let field = idx_fields
+                    .iter()
+                    .find(|f| f.name == *name)
+                    .filter(|_| *on);
+                let meta = [
+                    field.map(|f| f.collate_schema.clone()).unwrap_or_default(),
+                    field.map(|f| f.collation.clone()).unwrap_or_default(),
+                    field.map(|f| f.opclass_schema.clone()).unwrap_or_default(),
+                    field.map(|f| f.opclass.clone()).unwrap_or_default(),
+                    field.map(|f| f.sort.clone()).unwrap_or_default(),
+                    field.map(|f| f.nulls.clone()).unwrap_or_default(),
+                ];
+                let check = div()
+                    .size(px(13.))
+                    .flex_none()
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(if *on { accent } else { muted })
+                    .bg(if *on { accent } else { to_hsla(p.background) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(*on, |s| {
+                        s.child(
+                            Icon::new(ZedIcon::Check)
+                                .with_size(px(10.))
+                                .text_color(to_hsla(0xffffff)),
+                        )
+                    });
+                if is_index {
+                    h_flex()
+                        .id(rid(&format!("dpopup/{ix}")))
+                        .h(px(22.))
+                        .flex_none()
+                        .relative()
+                        .when(selected, |s| s.bg(to_hsla(p.selection)))
+                        .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.design_popup_toggle(did, ix, cx)
+                        }))
+                        .test_support()
+                        .when(selected, |s| {
+                            s.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(2.))
+                                    .bg(accent),
+                            )
+                        })
+                        .child(
+                            div()
+                                .w(px(idx_cols[0].1))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .border_r_1()
+                                .border_b_1()
+                                .border_color(to_hsla(p.border_soft))
+                                .child(check),
+                        )
+                        .child(
+                            div()
+                                .w(px(idx_cols[1].1))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .px(px(5.))
+                                .border_r_1()
+                                .border_b_1()
+                                .border_color(to_hsla(p.border_soft))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(fg)
+                                        .child(name.clone()),
+                                ),
+                        )
+                        .children(meta.iter().enumerate().map(|(k, v)| {
+                            div()
+                                .w(px(idx_cols[k + 2].1))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .px(px(5.))
+                                .border_r_1()
+                                .border_b_1()
+                                .border_color(to_hsla(p.border_soft))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(muted)
+                                        .child(v.clone()),
                                 )
-                                .into_any_element()
-                        }
-                    }))
-                    .into_any_element()
-            };
+                        }))
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .id(rid(&format!("dpopup/{ix}")))
+                        .h(px(22.))
+                        .flex_none()
+                        .items_center()
+                        .px(px(6.))
+                        .gap(px(6.))
+                        .when(selected, |s| s.bg(to_hsla(p.selection)))
+                        .when(!selected, move |s| s.hover(move |s| s.bg(hover)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.design_popup_toggle(did, ix, cx)
+                        }))
+                        .test_support()
+                        .child(check)
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(fg)
+                                .child(name.clone()),
+                        )
+                        .into_any_element()
+                }
+            }))
+        .into_any_element()
+        };
 
         let icon_btn = |id: &'static str, glyph: art::Glyph, color: Hsla| {
             h_flex()
@@ -21615,18 +21259,22 @@ impl DaroApp {
             .px(px(8.))
             .gap(px(2.))
             .child(
-                icon_btn("dpopup-up", art::Glyph::Asset("FILTER_MOVE_UP"), muted)
+                icon_btn(
+                    "dpopup-up",
+                    art::Glyph::Asset("FILTER_MOVE_UP"),
+                    muted,
+                )
                     .test_support()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.design_popup_move(did, -1, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, _, cx| this.design_popup_move(did, -1, cx))),
             )
             .child(
-                icon_btn("dpopup-down", art::Glyph::Asset("FILTER_MOVE_DOWN"), muted)
+                icon_btn(
+                    "dpopup-down",
+                    art::Glyph::Asset("FILTER_MOVE_DOWN"),
+                    muted,
+                )
                     .test_support()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.design_popup_move(did, 1, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, _, cx| this.design_popup_move(did, 1, cx))),
             )
             .when(!is_fk_check, |s| {
                 s.child(
@@ -21635,8 +21283,10 @@ impl DaroApp {
                         art::Glyph::Asset("TB_Delete"),
                         to_hsla(0xd9534f),
                     )
-                    .test_support()
-                    .on_click(cx.listener(move |this, _, _, cx| this.design_popup_remove(did, cx))),
+                        .test_support()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.design_popup_remove(did, cx)
+                        })),
                 )
             })
             .child(div().flex_1())
@@ -21649,8 +21299,9 @@ impl DaroApp {
             )
             .child(div().w(px(6.)))
             .child(
-                crate::ui::secondary_button("dpopup-cancel", "取消")
-                    .on_click(cx.listener(move |this, _, _, cx| this.design_popup_cancel(did, cx))),
+                crate::ui::secondary_button("dpopup-cancel", "取消").on_click(
+                    cx.listener(move |this, _, _, cx| this.design_popup_cancel(did, cx)),
+                ),
             );
 
         let (panel_left, panel_top, panel_w) = if is_index {
@@ -21661,7 +21312,11 @@ impl DaroApp {
                 .unwrap_or(D_INDEX_WIDTHS[0]);
             (
                 D_GUTTER_W + name_w + 6.,
-                D_TOOLBAR_H + D_TABBAR_H + D_HEADER_H + (popup.row + 1) as f32 * D_ROW_EXTENT + 3.,
+                D_TOOLBAR_H
+                    + D_TABBAR_H
+                    + D_HEADER_H
+                    + (popup.row + 1) as f32 * D_ROW_EXTENT
+                    + 3.,
                 700.,
             )
         } else if let Some((sub, col)) = popup.target.grid_anchor() {
@@ -21690,7 +21345,11 @@ impl DaroApp {
     }
 
     /// 子页底部的属性区（参考界面每个子页底下都有一组「标签 + 控件」）
-    fn design_prop_panel(&self, rows: Vec<(&'static str, AnyElement)>, dark: bool) -> AnyElement {
+    fn design_prop_panel(
+        &self,
+        rows: Vec<(&'static str, AnyElement)>,
+        dark: bool,
+    ) -> AnyElement {
         let p = Palette::of(dark);
         let (muted, border, bg) = (
             to_hsla(p.muted_foreground),
@@ -21744,11 +21403,7 @@ impl DaroApp {
                     .text_color(fg)
                     .child(text.to_string()),
             )
-            .child(
-                Icon::new(ZedIcon::ChevronDown)
-                    .with_size(px(9.))
-                    .text_color(to_hsla(p.subtle_foreground)),
-            )
+            .child(Icon::new(ZedIcon::ChevronDown).with_size(px(9.)).text_color(to_hsla(p.subtle_foreground)))
             .into_any_element()
     }
 
@@ -21853,15 +21508,7 @@ impl DaroApp {
         let headers: &[&str] = if is_mysql {
             &["名称", "字段", "索引类型", "索引方法", "注释"]
         } else {
-            &[
-                "名称",
-                "字段",
-                "索引类型",
-                "索引方法",
-                "唯一键",
-                "并发",
-                "注释",
-            ]
+            &["名称", "字段", "索引类型", "索引方法", "唯一键", "并发", "注释"]
         };
 
         let head = h_flex()
@@ -22010,9 +21657,9 @@ impl DaroApp {
                 .border_r_1()
                 .border_b_1()
                 .border_color(soft)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.design_pick_index_cell(did, r, col, cx)),
-                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.design_pick_index_cell(did, r, col, cx)
+                }))
                 .child(editor)
                 .test_support()
                 .into_any_element()
@@ -22082,13 +21729,7 @@ impl DaroApp {
                 .fields
                 .iter()
                 .filter(|f| !f.name.trim().is_empty())
-                .map(|f| {
-                    if is_mysql {
-                        f.summary_mysql()
-                    } else {
-                        f.summary()
-                    }
-                })
+                .map(|f| if is_mysql { f.summary_mysql() } else { f.summary() })
                 .collect();
             let fields_cell = div()
                 .id(rid(&format!("idx-cell/{r}/1")))
@@ -22148,7 +21789,11 @@ impl DaroApp {
                                 .rounded(px(2.))
                                 .border_1()
                                 .border_color(if anchor && cur == 1 { paper } else { border })
-                                .bg(if anchor && cur == 1 { accent } else { paper })
+                                .bg(if anchor && cur == 1 {
+                                    accent
+                                } else {
+                                    paper
+                                })
                                 .text_size(px(11.))
                                 .text_color(if anchor && cur == 1 { paper } else { fg })
                                 .child("…")
@@ -22262,16 +21907,7 @@ impl DaroApp {
                 .h(px(D_ROW_EXTENT))
                 .flex_none()
                 .child(gutter)
-                .child(input_cell(
-                    cx,
-                    r,
-                    anchor,
-                    0,
-                    edits[0].clone(),
-                    0,
-                    "留空自动命名",
-                    &idx.name,
-                ))
+                .child(input_cell(cx, r, anchor, 0, edits[0].clone(), 0, "留空自动命名", &idx.name))
                 .child(fields_cell)
                 .child(kind_cell)
                 .child(method_cell);
@@ -22358,12 +21994,7 @@ impl DaroApp {
         let edits = ds.index_edits.get(sel).cloned().unwrap_or_default();
         // 缓冲类参数只对 GiST / GIN 有意义：参考界面在 B-Tree 索引下把这两格灰掉
         let method_key = idx
-            .map(|i| {
-                i.method
-                    .trim()
-                    .to_ascii_lowercase()
-                    .replace(['-', ' ', '_'], "")
-            })
+            .map(|i| i.method.trim().to_ascii_lowercase().replace(['-', ' ', '_'], ""))
             .unwrap_or_default();
         let bufferable = matches!(method_key.as_str(), "gist" | "gin");
 
@@ -22380,12 +22011,7 @@ impl DaroApp {
                 .border_1()
                 .border_color(soft)
                 .bg(bg)
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(subtle)
-                        .child(text.to_string()),
-                )
+                .child(div().text_size(px(12.)).text_color(subtle).child(text.to_string()))
                 .into_any_element()
         };
         let prop_input = |handle: Option<Entity<InputState>>,
@@ -22665,9 +22291,7 @@ impl DaroApp {
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 if let Some(fk) = ds.fks.get_mut(r) {
                     match f {
                         0 => fk.name = text.clone(),
@@ -22740,9 +22364,7 @@ impl DaroApp {
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 let text = input.read(cx).value().to_string();
                 if let Some(uk) = ds.uniques.get_mut(r) {
                     match f {
@@ -22920,12 +22542,7 @@ impl DaroApp {
         let gscroll = ds.grid_scrolls.get(&2).cloned().unwrap_or_default();
         let row_total = ds.fks.len();
         // 列宽：默认宽 + 用户拖过表头分割线后的宽（按子页 2 + 列序号存）
-        let cw = |ix: usize| {
-            ds.widths
-                .get(&(2usize, ix))
-                .copied()
-                .unwrap_or(D_FK_WIDTHS[ix])
-        };
+        let cw = |ix: usize| ds.widths.get(&(2usize, ix)).copied().unwrap_or(D_FK_WIDTHS[ix]);
         let total_w = D_GUTTER_W + (0..8).map(cw).sum::<f32>();
         let headers = [
             "名称",
@@ -23068,11 +22685,7 @@ impl DaroApp {
                         .with_size(px(9.))
                         .text_color(muted)
                         .into_any_element(),
-                    _ => div()
-                        .text_size(px(10.))
-                        .text_color(fg)
-                        .child("…")
-                        .into_any_element(),
+                    _ => div().text_size(px(10.)).text_color(fg).child("…").into_any_element(),
                 };
                 h_flex()
                     .id(rid(&format!("fk-afford/{r}/{col}")))
@@ -23109,8 +22722,7 @@ impl DaroApp {
                               f: usize,
                               handle: Option<Entity<InputState>>,
                               value: &str,
-                              afford: Option<FkAfford>|
-             -> AnyElement {
+                              afford: Option<FkAfford>| -> AnyElement {
                 let current = anchor && col == cur;
                 let editor = match handle {
                     Some(e) => div()
@@ -23147,22 +22759,23 @@ impl DaroApp {
                         )
                         .into_any_element(),
                 };
-                let mut cell =
-                    div()
-                        .id(rid(&format!("fk-cell/{r}/{col}")))
-                        .w(px(cw(col)))
-                        .h(px(D_ROW_EXTENT))
-                        .flex_none()
-                        .relative()
-                        .when(current, |s| s.bg(accent))
-                        .border_r_1()
-                        .border_b_1()
-                        .border_color(soft)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.design_pick_fk_cell(did, r, col, cx)
-                        }))
-                        .child(editor);
-                if current && let Some(a) = afford {
+                let mut cell = div()
+                    .id(rid(&format!("fk-cell/{r}/{col}")))
+                    .w(px(cw(col)))
+                    .h(px(D_ROW_EXTENT))
+                    .flex_none()
+                    .relative()
+                    .when(current, |s| s.bg(accent))
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(soft)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.design_pick_fk_cell(did, r, col, cx)
+                    }))
+                    .child(editor);
+                if current
+                    && let Some(a) = afford
+                {
                     cell = cell.child(afford_btn(col, a));
                 }
                 cell.test_support().into_any_element()
@@ -23172,44 +22785,43 @@ impl DaroApp {
             let text_cell = |col: usize, value: &str, afford: FkAfford| -> AnyElement {
                 let current = anchor && col == cur;
                 let shown = if blank && col >= 5 { "" } else { value };
-                let mut cell =
-                    div()
-                        .id(rid(&format!("fk-cell/{r}/{col}")))
-                        .w(px(cw(col)))
-                        .h(px(D_ROW_EXTENT))
-                        .flex_none()
-                        .relative()
-                        .when(current, |s| s.bg(accent))
-                        .border_r_1()
-                        .border_b_1()
-                        .border_color(soft)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.design_pick_fk_cell(did, r, col, cx)
-                        }))
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(6.))
-                                .right(px(if current { 26. } else { 4. }))
-                                .top_0()
-                                .bottom_0()
-                                .flex()
-                                .items_center()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(if current {
-                                            paper
-                                        } else if shown.is_empty() {
-                                            subtle
-                                        } else {
-                                            muted
-                                        })
-                                        .child(shown.to_string()),
-                                ),
-                        );
+                let mut cell = div()
+                    .id(rid(&format!("fk-cell/{r}/{col}")))
+                    .w(px(cw(col)))
+                    .h(px(D_ROW_EXTENT))
+                    .flex_none()
+                    .relative()
+                    .when(current, |s| s.bg(accent))
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(soft)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.design_pick_fk_cell(did, r, col, cx)
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(6.))
+                            .right(px(if current { 26. } else { 4. }))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(if current {
+                                        paper
+                                    } else if shown.is_empty() {
+                                        subtle
+                                    } else {
+                                        muted
+                                    })
+                                    .child(shown.to_string()),
+                            ),
+                    );
                 if current {
                     cell = cell.child(afford_btn(col, afford));
                 }
@@ -23217,52 +22829,51 @@ impl DaroApp {
             };
             // 候选格（字段 / 被引用的表 / 被引用的字段）：整格单击就弹浮层，
             // 右缘的 …/▼ 只是提示，不再是唯一入口（和数据网格一样点哪选哪）。
-            let pick_cell =
-                |col: usize, value: &str, target: PickTarget, a: FkAfford| -> AnyElement {
-                    let current = anchor && col == cur;
-                    let mut cell = div()
-                        .id(rid(&format!("fk-cell/{r}/{col}")))
-                        .w(px(cw(col)))
-                        .h(px(D_ROW_EXTENT))
-                        .flex_none()
-                        .relative()
-                        .when(current, |s| s.bg(accent))
-                        .border_r_1()
-                        .border_b_1()
-                        .border_color(soft)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.design_pick_fk_cell(did, r, col, cx);
-                            this.design_open_picker(did, target, r, window, cx);
-                        }))
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(6.))
-                                .right(px(if current { 26. } else { 4. }))
-                                .top_0()
-                                .bottom_0()
-                                .flex()
-                                .items_center()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(if current {
-                                            paper
-                                        } else if value.trim().is_empty() {
-                                            subtle
-                                        } else {
-                                            muted
-                                        })
-                                        .child(value.to_string()),
-                                ),
-                        );
-                    if current {
-                        cell = cell.child(afford_btn(col, a));
-                    }
-                    cell.test_support().into_any_element()
-                };
+            let pick_cell = |col: usize, value: &str, target: PickTarget, a: FkAfford| -> AnyElement {
+                let current = anchor && col == cur;
+                let mut cell = div()
+                    .id(rid(&format!("fk-cell/{r}/{col}")))
+                    .w(px(cw(col)))
+                    .h(px(D_ROW_EXTENT))
+                    .flex_none()
+                    .relative()
+                    .when(current, |s| s.bg(accent))
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(soft)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.design_pick_fk_cell(did, r, col, cx);
+                        this.design_open_picker(did, target, r, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(6.))
+                            .right(px(if current { 26. } else { 4. }))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(if current {
+                                        paper
+                                    } else if value.trim().is_empty() {
+                                        subtle
+                                    } else {
+                                        muted
+                                    })
+                                    .child(value.to_string()),
+                            ),
+                    );
+                if current {
+                    cell = cell.child(afford_btn(col, a));
+                }
+                cell.test_support().into_any_element()
+            };
 
             rows.push(
                 h_flex()
@@ -23285,11 +22896,7 @@ impl DaroApp {
                         PickTarget::FkCols,
                         FkAfford::More(PickTarget::FkCols),
                     ))
-                    .child(text_cell(
-                        2,
-                        &fk.ref_schema,
-                        FkAfford::Drop(PickTarget::FkSchema),
-                    ))
+                    .child(text_cell(2, &fk.ref_schema, FkAfford::Drop(PickTarget::FkSchema)))
                     .child(pick_cell(
                         3,
                         &fk.ref_table,
@@ -23302,16 +22909,8 @@ impl DaroApp {
                         PickTarget::FkRefCols,
                         FkAfford::More(PickTarget::FkRefCols),
                     ))
-                    .child(text_cell(
-                        5,
-                        &fk.on_delete,
-                        FkAfford::Drop(PickTarget::FkOnDelete),
-                    ))
-                    .child(text_cell(
-                        6,
-                        &fk.on_update,
-                        FkAfford::Drop(PickTarget::FkOnUpdate),
-                    ))
+                    .child(text_cell(5, &fk.on_delete, FkAfford::Drop(PickTarget::FkOnDelete)))
+                    .child(text_cell(6, &fk.on_update, FkAfford::Drop(PickTarget::FkOnUpdate)))
                     .child(input_cell(
                         7,
                         4,
@@ -23367,7 +22966,13 @@ impl DaroApp {
                             .child(div().w(px(total_w)).child(grid)),
                     ),
             )
-            .children(self.d_split_pair(did, D_SPLIT_FK, D_FK_PROPS_H, self.fk_props(dark), cx))
+            .children(self.d_split_pair(
+                did,
+                D_SPLIT_FK,
+                D_FK_PROPS_H,
+                self.fk_props(dark),
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -23399,12 +23004,7 @@ impl DaroApp {
         let gscroll = ds.grid_scrolls.get(&3).cloned().unwrap_or_default();
         let row_total = ds.uniques.len();
         // 列宽：默认宽 + 用户拖过表头分割线后的宽（按子页 3 + 列序号存）
-        let uw = |ix: usize| {
-            ds.widths
-                .get(&(3usize, ix))
-                .copied()
-                .unwrap_or(D_UNIQUE_WIDTHS[ix])
-        };
+        let uw = |ix: usize| ds.widths.get(&(3usize, ix)).copied().unwrap_or(D_UNIQUE_WIDTHS[ix]);
         let total_w = D_GUTTER_W + (0..3).map(uw).sum::<f32>();
         let headers = ["名称", "字段", "注释"];
 
@@ -23654,11 +23254,7 @@ impl DaroApp {
                                 div()
                                     .truncate()
                                     .text_size(px(12.))
-                                    .text_color(if uk.value.trim().is_empty() {
-                                        subtle
-                                    } else {
-                                        fg
-                                    })
+                                    .text_color(if uk.value.trim().is_empty() { subtle } else { fg })
                                     .child(if uk.value.trim().is_empty() {
                                         "（无字段）".to_string()
                                     } else {
@@ -23770,11 +23366,7 @@ impl DaroApp {
                 .rounded(px(2.))
                 .border_1()
                 .border_color(soft)
-                .bg(if dark {
-                    to_hsla(p.chrome)
-                } else {
-                    to_hsla(0xfafafa)
-                })
+                .bg(if dark { to_hsla(p.chrome) } else { to_hsla(0xfafafa) })
                 .child(
                     div()
                         .flex_1()
@@ -23848,12 +23440,7 @@ impl DaroApp {
         let me = cx.entity().clone();
         let gscroll = ds.grid_scrolls.get(&4).cloned().unwrap_or_default();
         let row_total = ds.checks.len();
-        let cw = |ix: usize| {
-            ds.widths
-                .get(&(4usize, ix))
-                .copied()
-                .unwrap_or(D_CHECK_WIDTHS[ix])
-        };
+        let cw = |ix: usize| ds.widths.get(&(4usize, ix)).copied().unwrap_or(D_CHECK_WIDTHS[ix]);
         let total_w = D_GUTTER_W + (0..4).map(cw).sum::<f32>();
         let headers = ["名称", "表达式", "无继承", "注释"];
 
@@ -24102,11 +23689,7 @@ impl DaroApp {
                                 div()
                                     .truncate()
                                     .text_size(px(12.))
-                                    .text_color(if ck.value.trim().is_empty() {
-                                        subtle
-                                    } else {
-                                        fg
-                                    })
+                                    .text_color(if ck.value.trim().is_empty() { subtle } else { fg })
                                     .child(if ck.value.trim().is_empty() {
                                         "（无表达式）".to_string()
                                     } else {
@@ -24312,12 +23895,7 @@ impl DaroApp {
         let me = cx.entity().clone();
         let gscroll = ds.grid_scrolls.get(&5).cloned().unwrap_or_default();
         let row_total = ds.excludes.len();
-        let cw = |ix: usize| {
-            ds.widths
-                .get(&(5usize, ix))
-                .copied()
-                .unwrap_or(D_EXCLUDE_WIDTHS[ix])
-        };
+        let cw = |ix: usize| ds.widths.get(&(5usize, ix)).copied().unwrap_or(D_EXCLUDE_WIDTHS[ix]);
         let total_w = D_GUTTER_W + (0..4).map(cw).sum::<f32>();
         let headers = ["名称", "索引方法", "元素", "注释"];
 
@@ -24566,11 +24144,7 @@ impl DaroApp {
                                 div()
                                     .truncate()
                                     .text_size(px(12.))
-                                    .text_color(if ex.elements.trim().is_empty() {
-                                        subtle
-                                    } else {
-                                        fg
-                                    })
+                                    .text_color(if ex.elements.trim().is_empty() { subtle } else { fg })
                                     .child(if ex.elements.trim().is_empty() {
                                         "（无元素）".to_string()
                                     } else {
@@ -24885,19 +24459,25 @@ impl DaroApp {
             .border_t_1()
             .border_color(border)
             .child(
-                icon_btn("excl-up", "↑", muted).on_click(
-                    cx.listener(move |this, _, _, cx| this.exclude_editor_move(did, -1, cx)),
-                ),
+                icon_btn("excl-up", "↑", muted)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.exclude_editor_move(did, -1, cx)
+                    })),
             )
             .child(
-                icon_btn("excl-down", "↓", muted).on_click(
-                    cx.listener(move |this, _, _, cx| this.exclude_editor_move(did, 1, cx)),
-                ),
+                icon_btn("excl-down", "↓", muted)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.exclude_editor_move(did, 1, cx)
+                    })),
             )
             .child(div().w(px(6.)))
-            .child(icon_btn("excl-add", "+", fg).test_support().on_click(
-                cx.listener(move |this, _, window, cx| this.exclude_editor_add(did, window, cx)),
-            ))
+            .child(
+                icon_btn("excl-add", "+", fg)
+                    .test_support()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.exclude_editor_add(did, window, cx)
+                    })),
+            )
             .child(
                 icon_btn("excl-del", "−", to_hsla(0xd9534f))
                     .test_support()
@@ -24906,9 +24486,11 @@ impl DaroApp {
                     })),
             )
             .child(div().flex_1())
-            .child(ui::primary_button("excl-ok", "确定", dark, cx).on_click(
-                cx.listener(move |this, _, window, cx| this.exclude_editor_commit(did, window, cx)),
-            ))
+            .child(
+                ui::primary_button("excl-ok", "确定", dark, cx).on_click(cx.listener(
+                    move |this, _, window, cx| this.exclude_editor_commit(did, window, cx),
+                )),
+            )
             .child(div().w(px(6.)))
             .child(
                 ui::secondary_button("excl-cancel", "取消").on_click(cx.listener(
@@ -24989,11 +24571,7 @@ impl DaroApp {
                 .rounded(px(2.))
                 .border_1()
                 .border_color(soft)
-                .bg(if dark {
-                    to_hsla(p.chrome)
-                } else {
-                    to_hsla(0xfafafa)
-                })
+                .bg(if dark { to_hsla(p.chrome) } else { to_hsla(0xfafafa) })
                 .child(
                     div()
                         .flex_1()
@@ -25104,14 +24682,9 @@ impl DaroApp {
         let dark = self.dark;
         let me = cx.entity().clone();
         let main = window.window_handle();
-        let anchor_x =
-            window.bounds().origin.x + px(DESIGN_PAGE_X + D_FK_PROP_LABEL_W + D_PROP_PAD_L + 6.);
+        let anchor_x = window.bounds().origin.x + px(DESIGN_PAGE_X + D_FK_PROP_LABEL_W + D_PROP_PAD_L + 6.);
         let anchor_y = window.bounds().origin.y
-            + px(DESIGN_PAGE_Y
-                + D_TOOLBAR_H
-                + D_TABBAR_H
-                + 6.
-                + D_HEADER_H
+            + px(DESIGN_PAGE_Y + D_TOOLBAR_H + D_TABBAR_H + 6. + D_HEADER_H
                 + 3. * D_FK_PROP_ROW_H
                 + 8.
                 + 10.
@@ -25177,11 +24750,7 @@ impl DaroApp {
                 .rounded(px(2.))
                 .border_1()
                 .border_color(soft)
-                .bg(if dark {
-                    to_hsla(p.chrome)
-                } else {
-                    to_hsla(0xfafafa)
-                })
+                .bg(if dark { to_hsla(p.chrome) } else { to_hsla(0xfafafa) })
                 .child(div().flex_1())
                 .child(
                     Icon::new(ZedIcon::ChevronDown)
@@ -25328,31 +24897,31 @@ impl DaroApp {
                 .into_any_element()
         };
         // 下拉框（展示值 + ▼）——drop_cell 是 Button 内建下拉
-        let combo_field =
-            |f: usize, value: &str, values: Vec<&'static str>, tag: &'static str| -> AnyElement {
-                let me_c = me.clone();
-                self.drop_cell(
-                    format!("dopt-combo/{tag}"),
-                    value.to_string(),
-                    D_FK_PROP_FIELD_W,
-                    20.,
-                    dark,
-                    true,
-                    true,
-                    pick_menu(
-                        values
-                            .iter()
-                            .map(|v| (v.to_string(), v.to_string()))
-                            .collect(),
-                        Rc::new(move |value: String, app: &mut App| {
-                            let me = me_c.clone();
-                            me.update(app, move |this, cx| {
-                                this.design_set_option(did, f, value.clone(), cx)
-                            });
-                        }),
-                    ),
-                )
-            };
+        let combo_field = |f: usize,
+                           value: &str,
+                           values: Vec<&'static str>,
+                           tag: &'static str|
+         -> AnyElement {
+            let me_c = me.clone();
+            self.drop_cell(
+                format!("dopt-combo/{tag}"),
+                value.to_string(),
+                D_FK_PROP_FIELD_W,
+                20.,
+                dark,
+                true,
+                true,
+                pick_menu(
+                    values.iter().map(|v| (v.to_string(), v.to_string())).collect(),
+                    Rc::new(move |value: String, app: &mut App| {
+                        let me = me_c.clone();
+                        me.update(app, move |this, cx| {
+                            this.design_set_option(did, f, value.clone(), cx)
+                        });
+                    }),
+                ),
+            )
+        };
         // 集群：文本框 + ▼（索引清单，选中写回 cluster）；参考图里它是聚焦态
         let cluster_field = {
             let me_c = me.clone();
@@ -25379,10 +24948,7 @@ impl DaroApp {
                 true,
                 true,
                 pick_menu(
-                    indexes
-                        .iter()
-                        .map(|v| (v.to_string(), v.to_string()))
-                        .collect(),
+                    indexes.iter().map(|v| (v.to_string(), v.to_string())).collect(),
                     Rc::new(move |value: String, app: &mut App| {
                         let me = me_c.clone();
                         me.update(app, move |this, cx| {
@@ -25462,7 +25028,12 @@ impl DaroApp {
                     }))
                     .test_support(),
             )
-            .child(div().text_size(px(12.)).text_color(fg).child("不记录"));
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(fg)
+                    .child("不记录"),
+            );
 
         v_flex()
             .size_full()
@@ -25470,10 +25041,7 @@ impl DaroApp {
             .pt(px(10.))
             .pl(px(D_PROP_PAD_L))
             .child(unlogged_cb)
-            .child(row(
-                "所有者：",
-                combo_field(0, &owner, vec!["postgres"], "owner"),
-            ))
+            .child(row("所有者：", combo_field(0, &owner, vec!["postgres"], "owner")))
             .child(row("表空间：", combo_field(1, &tablespace, vec![], "ts")))
             .child(row("继承自：", inherit_field))
             .child(row("填充因子 (%)：", text_field(3, &fillfactor)))
@@ -25655,9 +25223,7 @@ impl DaroApp {
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 let text = input.read(cx).value().to_string();
                 if let Some(ex) = ds.excludes.get_mut(r) {
                     match f {
@@ -25681,18 +25247,19 @@ impl DaroApp {
     }
 
     /// 设计器页签当前表的列清单（排除元素解析用）
-    fn ds_cols_of(app: &DaroApp, did: u64) -> Vec<DesignCol> {
-        app.opened
-            .iter()
-            .find(|t| t.did == did)
-            .and_then(|t| t.dstate.as_ref())
-            .map(|d| d.cols.clone())
-            .unwrap_or_default()
-    }
+fn ds_cols_of(app: &DaroApp, did: u64) -> Vec<DesignCol> {
+    app.opened
+        .iter()
+        .find(|t| t.did == did)
+        .and_then(|t| t.dstate.as_ref())
+        .map(|d| d.cols.clone())
+        .unwrap_or_default()
+}
 
-    /// 排除子页的当前行，越界时夹回最后一行。
+/// 排除子页的当前行，越界时夹回最后一行。
     fn design_exclude_sel(ds: &DesignerState) -> usize {
-        ds.exclude_sel.min(ds.excludes.len().saturating_sub(1))
+        ds.exclude_sel
+            .min(ds.excludes.len().saturating_sub(1))
     }
 
     /// 点排除表格的某一格：换当前行 / 当前列。
@@ -25819,14 +25386,7 @@ impl DaroApp {
     }
 
     /// 元素浮层草稿的格子写回
-    fn exclude_editor_set(
-        &mut self,
-        did: u64,
-        ix: usize,
-        f: usize,
-        value: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn exclude_editor_set(&mut self, did: u64, ix: usize, f: usize, value: String, cx: &mut Context<Self>) {
         if let Some(tab) = self.opened.iter_mut().find(|t| t.did == did)
             && let Some(d) = tab.dstate.as_mut()
             && let Some(ed) = d.exclude_editor.as_mut()
@@ -25890,15 +25450,18 @@ impl DaroApp {
     }
 
     /// − 删掉选中行
-    fn exclude_editor_remove(&mut self, did: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn exclude_editor_remove(
+        &mut self,
+        did: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let need_respawn = {
             let Some(tab) = self.opened.iter_mut().find(|t| t.did == did) else {
                 return;
             };
             let Some(d) = tab.dstate.as_mut() else { return };
-            let Some(ed) = d.exclude_editor.as_mut() else {
-                return;
-            };
+            let Some(ed) = d.exclude_editor.as_mut() else { return };
             if ed.rows.len() > 1 {
                 ed.rows.remove(ed.sel);
                 ed.sel = ed.sel.min(ed.rows.len() - 1);
@@ -25976,9 +25539,7 @@ impl DaroApp {
                 return;
             };
             let Some(d) = tab.dstate.as_ref() else { return };
-            let Some(ed) = d.exclude_editor.as_ref() else {
-                return;
-            };
+            let Some(ed) = d.exclude_editor.as_ref() else { return };
             (ed.row, serialize_exclude_rows(&ed.rows))
         };
         if let Some(tab) = self.opened.iter_mut().find(|t| t.did == did)
@@ -26063,9 +25624,7 @@ impl DaroApp {
                 let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) else {
                     return;
                 };
-                let Some(ds) = tab.dstate.as_mut() else {
-                    return;
-                };
+                let Some(ds) = tab.dstate.as_mut() else { return };
                 let text = input.read(cx).value().to_string();
                 if let Some(rule) = ds.rules.get_mut(r) {
                     match f {
@@ -26345,11 +25904,7 @@ impl DaroApp {
         let anchor_x = window.bounds().origin.x
             + px(DESIGN_PAGE_X + D_RL_PROP_LABEL_W + D_RL_PROP_FIELD_W + 30.);
         let anchor_y = window.bounds().origin.y
-            + px(DESIGN_PAGE_Y
-                + D_TOOLBAR_H
-                + D_TABBAR_H
-                + 6.
-                + D_HEADER_H
+            + px(DESIGN_PAGE_Y + D_TOOLBAR_H + D_TABBAR_H + 6. + D_HEADER_H
                 + (row as f32 + 1.) * D_ROW_EXTENT
                 + 3.
                 + 8.
@@ -26443,12 +25998,7 @@ impl DaroApp {
         let me = cx.entity().clone();
         let gscroll = ds.grid_scrolls.get(&6).cloned().unwrap_or_default();
         let row_total = ds.rules.len();
-        let cw = |ix: usize| {
-            ds.widths
-                .get(&(6usize, ix))
-                .copied()
-                .unwrap_or(D_RULE_WIDTHS[ix])
-        };
+        let cw = |ix: usize| ds.widths.get(&(6usize, ix)).copied().unwrap_or(D_RULE_WIDTHS[ix]);
         let total_w = D_GUTTER_W + (0..5).map(cw).sum::<f32>();
         let headers = ["名称", "事件", "代替运行", "启用", "注释"];
 
@@ -26574,47 +26124,45 @@ impl DaroApp {
             let me_a = me.clone();
             let action_cell = {
                 let current = anchor && cur == 2;
-                let cell =
-                    div()
-                        .id(rid(&format!("drule-cell/{r}/2")))
-                        .w(px(cw(2)))
-                        .h(px(D_ROW_EXTENT))
-                        .flex_none()
-                        .relative()
-                        .border_r_1()
-                        .border_b_1()
-                        .border_color(soft)
-                        .when(current, |s| s.border_2().border_color(accent))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.design_pick_rule_cell(did, r, 2, cx)
-                        }));
-                let inner = self
-                    .drop_cell(
-                        format!("drule-action/{r}"),
-                        if rule.action.trim().is_empty() {
-                            "ALSO".to_string()
-                        } else {
-                            rule.action.clone()
-                        },
-                        cw(2) - 4.,
-                        D_ROW_EXTENT - 4.,
-                        dark,
-                        true,
-                        current,
-                        pick_menu(
-                            RULE_ACTIONS
-                                .iter()
-                                .map(|a| (a.to_string(), a.to_string()))
-                                .collect(),
-                            Rc::new(move |value: String, app: &mut App| {
-                                let me = me_a.clone();
-                                me.update(app, move |this, cx| {
-                                    this.design_set_rule_action(did, r, value.clone(), cx)
-                                });
-                            }),
-                        ),
-                    )
-                    .into_any_element();
+                let cell = div()
+                    .id(rid(&format!("drule-cell/{r}/2")))
+                    .w(px(cw(2)))
+                    .h(px(D_ROW_EXTENT))
+                    .flex_none()
+                    .relative()
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(soft)
+                    .when(current, |s| s.border_2().border_color(accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.design_pick_rule_cell(did, r, 2, cx)
+                    }));
+                let inner = self.drop_cell(
+                    format!("drule-action/{r}"),
+                    if rule.action.trim().is_empty() {
+                        "ALSO".to_string()
+                    } else {
+                        rule.action.clone()
+                    },
+                    cw(2) - 4.,
+                    D_ROW_EXTENT - 4.,
+                    dark,
+                    true,
+                    current,
+                    pick_menu(
+                        RULE_ACTIONS
+                            .iter()
+                            .map(|a| (a.to_string(), a.to_string()))
+                            .collect(),
+                        Rc::new(move |value: String, app: &mut App| {
+                            let me = me_a.clone();
+                            me.update(app, move |this, cx| {
+                                this.design_set_rule_action(did, r, value.clone(), cx)
+                            });
+                        }),
+                    ),
+                )
+                .into_any_element();
                 cell.child(
                     div()
                         .absolute()
@@ -26965,47 +26513,45 @@ impl DaroApp {
             let me_a = me.clone();
             let action_cell = {
                 let current = anchor && cur == 3;
-                let cell =
-                    div()
-                        .id(rid(&format!("vrule-cell/{r}/3")))
-                        .w(px(cw(3)))
-                        .h(px(D_ROW_EXTENT))
-                        .flex_none()
-                        .relative()
-                        .border_r_1()
-                        .border_b_1()
-                        .border_color(soft)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.design_pick_rule_cell(did, r, 3, cx)
-                        }))
-                        .test_support();
-                let inner = self
-                    .drop_cell(
-                        format!("vrule-action/{r}"),
-                        if rule.action.trim().is_empty() {
-                            "ALSO".to_string()
-                        } else {
-                            rule.action.clone()
-                        },
-                        cw(3) - 4.,
-                        D_ROW_EXTENT - 4.,
-                        dark,
-                        true,
-                        current,
-                        pick_menu(
-                            RULE_ACTIONS
-                                .iter()
-                                .map(|a| (a.to_string(), a.to_string()))
-                                .collect(),
-                            Rc::new(move |value: String, app: &mut App| {
-                                let me = me_a.clone();
-                                me.update(app, move |this, cx| {
-                                    this.design_set_rule_action(did, r, value.clone(), cx)
-                                });
-                            }),
-                        ),
-                    )
-                    .into_any_element();
+                let cell = div()
+                    .id(rid(&format!("vrule-cell/{r}/3")))
+                    .w(px(cw(3)))
+                    .h(px(D_ROW_EXTENT))
+                    .flex_none()
+                    .relative()
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(soft)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.design_pick_rule_cell(did, r, 3, cx)
+                    }))
+                    .test_support();
+                let inner = self.drop_cell(
+                    format!("vrule-action/{r}"),
+                    if rule.action.trim().is_empty() {
+                        "ALSO".to_string()
+                    } else {
+                        rule.action.clone()
+                    },
+                    cw(3) - 4.,
+                    D_ROW_EXTENT - 4.,
+                    dark,
+                    true,
+                    current,
+                    pick_menu(
+                        RULE_ACTIONS
+                            .iter()
+                            .map(|a| (a.to_string(), a.to_string()))
+                            .collect(),
+                        Rc::new(move |value: String, app: &mut App| {
+                            let me = me_a.clone();
+                            me.update(app, move |this, cx| {
+                                this.design_set_rule_action(did, r, value.clone(), cx)
+                            });
+                        }),
+                    ),
+                )
+                .into_any_element();
                 cell.child(
                     div()
                         .absolute()
@@ -27294,7 +26840,12 @@ impl DaroApp {
                                 });
                             }),
                     )
-                    .child(div().text_size(px(12.)).text_color(fg).child("安全屏障"))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(fg)
+                            .child("安全屏障"),
+                    )
                     .test_support(),
             )
             .into_any_element()
@@ -27493,9 +27044,8 @@ impl DaroApp {
                 cx,
             );
             state.set_highlighter("sql", cx);
-            state.lsp_mut().completion_provider = Some(sql_completion::provider_for(
-                sql_completion::SqlSchema::empty(),
-            ));
+            state.lsp_mut().completion_provider =
+                Some(sql_completion::provider_for(sql_completion::SqlSchema::empty()));
             if !initial.is_empty() {
                 state.set_value(initial, window, cx);
             }
@@ -27528,12 +27078,7 @@ impl DaroApp {
 
     /// 视图「注释」子页的多行正文编辑器。值仍写回 `options.comment`（表注释、
     /// 实体化视图注释同源），这样保存态与 DDL 生成不用另开一套字段。
-    fn ensure_view_comment_editor(
-        &mut self,
-        did: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn ensure_view_comment_editor(&mut self, did: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(has) = self
             .opened
             .iter()
@@ -27594,8 +27139,11 @@ impl DaroApp {
                 .iter()
                 .enumerate()
                 .flat_map(|(r, t)| {
-                    [(0usize, t.name.clone(), ""), (2, t.body.clone(), "")]
-                        .map(move |(f, v, ph)| (r, f, v, ph))
+                    [
+                        (0usize, t.name.clone(), ""),
+                        (2, t.body.clone(), ""),
+                    ]
+                    .map(move |(f, v, ph)| (r, f, v, ph))
                 })
                 .collect()
         };
@@ -27719,24 +27267,10 @@ impl DaroApp {
         let me = cx.entity().clone();
         let gscroll = ds.grid_scrolls.get(&7).cloned().unwrap_or_default();
         let row_total = ds.triggers.len();
-        let cw = |ix: usize| {
-            ds.widths
-                .get(&(7usize, ix))
-                .copied()
-                .unwrap_or(D_TRIGGER_WIDTHS[ix])
-        };
+        let cw = |ix: usize| ds.widths.get(&(7usize, ix)).copied().unwrap_or(D_TRIGGER_WIDTHS[ix]);
         let total_w = D_GUTTER_W + (0..10).map(cw).sum::<f32>();
         let headers = [
-            "名称",
-            "给每个",
-            "触发",
-            "插入",
-            "更新",
-            "删除",
-            "截断",
-            "更新字段",
-            "启用",
-            "注释",
+            "名称", "给每个", "触发", "插入", "更新", "删除", "截断", "更新字段", "启用", "注释",
         ];
         let events = [
             ("插入", "INSERT"),
@@ -27828,61 +27362,60 @@ impl DaroApp {
 
             // 给每个 / 触发：整格下拉（当前态带 ▼）
             let me_d = me.clone();
-            let drop_cell =
-                |col: usize, value: &str, values: Vec<&'static str>, tag: usize| -> AnyElement {
-                    let current = anchor && col == cur;
-                    let me_c = me_d.clone();
-                    let cell = div()
-                        .id(rid(&format!("dtrg-cell/{r}/{col}")))
-                        .w(px(cw(col)))
-                        .h(px(D_ROW_EXTENT))
-                        .flex_none()
-                        .relative()
-                        .border_r_1()
-                        .border_b_1()
-                        .border_color(soft)
-                        .when(current, |s| s.border_2().border_color(accent))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.design_pick_trig_cell(did, r, col, cx)
-                        }));
-                    let inner = self
-                        .drop_cell(
-                            format!("dtrg-drop/{r}/{tag}"),
-                            value.to_string(),
-                            cw(col) - 4.,
-                            D_ROW_EXTENT - 4.,
-                            dark,
-                            true,
-                            current,
-                            pick_menu(
-                                values
-                                    .iter()
-                                    .map(|v| (v.to_string(), v.to_string()))
-                                    .collect(),
-                                Rc::new(move |value: String, app: &mut App| {
-                                    let me = me_c.clone();
-                                    me.update(app, move |this, cx| {
-                                        if tag == 0 {
-                                            this.design_set_trig_for_each(did, r, value.clone(), cx)
-                                        } else {
-                                            this.design_set_trig_timing(did, r, value.clone(), cx)
-                                        }
-                                    });
-                                }),
-                            ),
-                        )
-                        .into_any_element();
-                    cell.child(
-                        div()
-                            .absolute()
-                            .left(px(2.))
-                            .top(px(2.))
-                            .right(px(2.))
-                            .bottom(px(2.))
-                            .child(inner),
-                    )
-                    .into_any_element()
-                };
+            let drop_cell = |col: usize,
+                             value: &str,
+                             values: Vec<&'static str>,
+                             tag: usize|
+             -> AnyElement {
+                let current = anchor && col == cur;
+                let me_c = me_d.clone();
+                let cell = div()
+                    .id(rid(&format!("dtrg-cell/{r}/{col}")))
+                    .w(px(cw(col)))
+                    .h(px(D_ROW_EXTENT))
+                    .flex_none()
+                    .relative()
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(soft)
+                    .when(current, |s| s.border_2().border_color(accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.design_pick_trig_cell(did, r, col, cx)
+                    }));
+                let inner = self.drop_cell(
+                    format!("dtrg-drop/{r}/{tag}"),
+                    value.to_string(),
+                    cw(col) - 4.,
+                    D_ROW_EXTENT - 4.,
+                    dark,
+                    true,
+                    current,
+                    pick_menu(
+                        values.iter().map(|v| (v.to_string(), v.to_string())).collect(),
+                        Rc::new(move |value: String, app: &mut App| {
+                            let me = me_c.clone();
+                            me.update(app, move |this, cx| {
+                                if tag == 0 {
+                                    this.design_set_trig_for_each(did, r, value.clone(), cx)
+                                } else {
+                                    this.design_set_trig_timing(did, r, value.clone(), cx)
+                                }
+                            });
+                        }),
+                    ),
+                )
+                .into_any_element();
+                cell.child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top(px(2.))
+                        .right(px(2.))
+                        .bottom(px(2.))
+                        .child(inner),
+                )
+                .into_any_element()
+            };
             // 事件勾选格（插入 / 更新 / 删除 / 截断）
             let flag_cell = |col: usize, ev: &'static str| -> AnyElement {
                 let current = anchor && col == cur;
@@ -28239,11 +27772,7 @@ impl DaroApp {
                 .rounded(px(2.))
                 .border_1()
                 .border_color(soft)
-                .bg(if dark {
-                    to_hsla(p.chrome)
-                } else {
-                    to_hsla(0xfafafa)
-                })
+                .bg(if dark { to_hsla(p.chrome) } else { to_hsla(0xfafafa) })
                 .child(
                     div()
                         .flex_1()
@@ -28276,11 +27805,7 @@ impl DaroApp {
                         .rounded(px(2.))
                         .border_1()
                         .border_color(soft)
-                        .bg(if dark {
-                            to_hsla(p.chrome)
-                        } else {
-                            to_hsla(0xfafafa)
-                        })
+                        .bg(if dark { to_hsla(p.chrome) } else { to_hsla(0xfafafa) })
                         .child(
                             div()
                                 .flex_1()
@@ -28409,9 +27934,7 @@ impl DaroApp {
             let Some(tab) = self.opened.iter_mut().find(|t| t.did == did) else {
                 return;
             };
-            let Some(ds) = tab.dstate.as_mut() else {
-                return;
-            };
+            let Some(ds) = tab.dstate.as_mut() else { return };
             ds.cols.push(DesignCol::default());
             ds.sel = ds.cols.len() - 1;
             ds.note = None;
@@ -28432,9 +27955,7 @@ impl DaroApp {
         let Some(tab) = self.opened.iter_mut().find(|t| t.did == did) else {
             return;
         };
-        let Some(ds) = tab.dstate.as_mut() else {
-            return;
-        };
+        let Some(ds) = tab.dstate.as_mut() else { return };
         let sel = Self::design_sel(ds);
         if ds.cols.len() <= 1 {
             return;
@@ -28450,9 +27971,7 @@ impl DaroApp {
         let Some(tab) = self.opened.iter_mut().find(|t| t.did == did) else {
             return;
         };
-        let Some(ds) = tab.dstate.as_mut() else {
-            return;
-        };
+        let Some(ds) = tab.dstate.as_mut() else { return };
         let sel = Self::design_sel(ds);
         if let Some(c) = ds.cols.get_mut(sel) {
             c.pk = !c.pk;
@@ -28465,9 +27984,7 @@ impl DaroApp {
         let Some(tab) = self.opened.iter_mut().find(|t| t.did == did) else {
             return;
         };
-        let Some(ds) = tab.dstate.as_mut() else {
-            return;
-        };
+        let Some(ds) = tab.dstate.as_mut() else { return };
         if let Some(c) = ds.cols.get_mut(row) {
             c.not_null = on;
             ds.note = None;
@@ -28514,9 +28031,7 @@ impl DaroApp {
         };
         let (conn_name, db, schema_ix, cat, obj) =
             (tab.conn_name.clone(), tab.db, tab.schema, tab.cat, tab.obj);
-        let Some(ds) = tab.dstate.as_ref() else {
-            return;
-        };
+        let Some(ds) = tab.dstate.as_ref() else { return };
         if ds.loading || ds.saving {
             return;
         }
@@ -28710,9 +28225,7 @@ impl DaroApp {
                     .filter(|n| !n.is_empty())
                     .map(str::to_string)
             }),
-            tab.dstate
-                .as_ref()
-                .is_some_and(|d| d.new_name.is_some() && !d.created),
+            tab.dstate.as_ref().is_some_and(|d| d.new_name.is_some() && !d.created),
         );
         let Some(conn) = self.conns.iter().find(|c| c.name == conn_name).cloned() else {
             return;
@@ -29110,17 +28623,11 @@ impl DaroApp {
                 table,
             }
         } else if let Act::Obj(c, d, s, k, o) = self.sel {
-            let Some(conn) = self.conns.get(c) else {
-                return;
-            };
+            let Some(conn) = self.conns.get(c) else { return };
             let Some(db) = catalog::databases(conn).get(d).copied() else {
                 return;
             };
-            let schema = catalog::schemas(conn, db)
-                .get(s)
-                .copied()
-                .unwrap_or("")
-                .to_string();
+            let schema = catalog::schemas(conn, db).get(s).copied().unwrap_or("").to_string();
             let Some(name) = catalog::objects(conn, db, &schema, k).get(o).copied() else {
                 return;
             };
@@ -29145,11 +28652,7 @@ impl DaroApp {
         let Some(db) = catalog::databases(&conn).get(d).copied() else {
             return;
         };
-        let schema = catalog::schemas(&conn, db)
-            .get(s)
-            .copied()
-            .unwrap_or("")
-            .to_string();
+        let schema = catalog::schemas(&conn, db).get(s).copied().unwrap_or("").to_string();
         let Some(table) = catalog::objects(&conn, db, &schema, k).get(o).copied() else {
             return;
         };
@@ -29171,9 +28674,7 @@ impl DaroApp {
         if !backend::is_real_conn(&target.conn) {
             return;
         }
-        let Some(tab) = self.active_table() else {
-            return;
-        };
+        let Some(tab) = self.active_table() else { return };
         if tab.conn_name != target.conn.name || tab.db != target.db {
             return;
         }
@@ -29196,11 +28697,7 @@ impl DaroApp {
             return;
         }
         // 关掉正在跑的查询页签：喊停，回执回来时页签已经没了，自然丢弃
-        if let Some(job) = self.opened[opened_ix]
-            .qstate
-            .as_ref()
-            .and_then(|q| q.job.as_ref())
-        {
+        if let Some(job) = self.opened[opened_ix].qstate.as_ref().and_then(|q| q.job.as_ref()) {
             job.cancel();
         }
         self.opened.remove(opened_ix);
@@ -29248,15 +28745,9 @@ impl DaroApp {
     }
 
     fn begin_transaction(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.active_tab.checked_sub(1) else {
-            return;
-        };
+        let Some(ix) = self.active_tab.checked_sub(1) else { return; };
         // 后台正用这条事务连接跑 SQL：tx 被借走，期间不允许再开事务
-        if self
-            .opened
-            .get(ix)
-            .is_some_and(|t| self.tx_busy.contains(&t.rid))
-        {
+        if self.opened.get(ix).is_some_and(|t| self.tx_busy.contains(&t.rid)) {
             return;
         }
         let t = match self.opened.get(ix) {
@@ -29285,14 +28776,8 @@ impl DaroApp {
 
     /// 「提交」：消费事务句柄并提交（Drop 不再回滚）。
     fn commit_transaction(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.active_tab.checked_sub(1) else {
-            return;
-        };
-        if self
-            .opened
-            .get(ix)
-            .is_some_and(|t| self.tx_busy.contains(&t.rid))
-        {
+        let Some(ix) = self.active_tab.checked_sub(1) else { return; };
+        if self.opened.get(ix).is_some_and(|t| self.tx_busy.contains(&t.rid)) {
             return;
         }
         if let Some(tx) = self.opened[ix].tx.take() {
@@ -29305,14 +28790,8 @@ impl DaroApp {
 
     /// 「回滚」：消费事务句柄并回滚（Drop 不再回滚）。
     fn rollback_transaction(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.active_tab.checked_sub(1) else {
-            return;
-        };
-        if self
-            .opened
-            .get(ix)
-            .is_some_and(|t| self.tx_busy.contains(&t.rid))
-        {
+        let Some(ix) = self.active_tab.checked_sub(1) else { return; };
+        if self.opened.get(ix).is_some_and(|t| self.tx_busy.contains(&t.rid)) {
             return;
         }
         if let Some(tx) = self.opened[ix].tx.take() {
@@ -29355,10 +28834,7 @@ impl DaroApp {
         let schema = if catalog::has_schemas(conn.kind) {
             format!(
                 ".{}",
-                catalog::schemas(conn, t.db)
-                    .get(t.schema)
-                    .copied()
-                    .unwrap_or("public")
+                catalog::schemas(conn, t.db).get(t.schema).copied().unwrap_or("public")
             )
         } else {
             String::new()
@@ -29475,10 +28951,7 @@ impl DaroApp {
             return (sql, format!("共 0 条记录{pending}"));
         }
         let (rec, total) = (t.cell.0.min(loaded - 1) + 1, loaded);
-        (
-            sql,
-            format!("第 {rec} 条记录（共 {total} 条）于第 {page} 页{pending}"),
-        )
+        (sql, format!("第 {rec} 条记录（共 {total} 条）于第 {page} 页{pending}"))
     }
 
     /// 远程表页重取当前页（筛选 / 排序 / 应用 / 刷新后调用）。
@@ -29542,10 +29015,7 @@ impl DaroApp {
         if tab.load.is_some() {
             return;
         }
-        let schema = catalog::schemas(&conn, tab.db)
-            .get(tab.schema)
-            .copied()
-            .unwrap_or("");
+        let schema = catalog::schemas(&conn, tab.db).get(tab.schema).copied().unwrap_or("");
         let table = catalog::objects(&conn, tab.db, schema, tab.cat)
             .get(tab.obj)
             .copied()
@@ -29823,7 +29293,12 @@ impl DaroApp {
             cx.notify();
             return;
         }
-        let Some(conn) = self.conns.iter().find(|c| c.name == tab.conn_name).cloned() else {
+        let Some(conn) = self
+            .conns
+            .iter()
+            .find(|c| c.name == tab.conn_name)
+            .cloned()
+        else {
             return;
         };
         let schema = catalog::schemas(&conn, tab.db)
@@ -29904,9 +29379,7 @@ impl DaroApp {
                             p.total = Some(total);
                             p.total_where = where_key;
                         }
-                        t.page
-                            .as_ref()
-                            .and_then(|p| (p.page_no != last).then_some(last))
+                        t.page.as_ref().and_then(|p| (p.page_no != last).then_some(last))
                     }
                 };
                 if let Some(last) = jump {
@@ -30073,7 +29546,7 @@ impl DaroApp {
     ///
     /// 不用平台的 click_count：它按屏幕坐标跨控件累计，双击对象列表开表后，
     /// 在网格同一位置单击会继承连击数。命中后清空，三连击不连锁。
-    /// 数据页是否只读：MongoDB 已支持按 _id 改值 / 增删行，只有 Access 只读。
+    /// 数据页是否只读：MongoDB / Access 只允许浏览。
     fn tab_read_only(&self, t: &OpenTab) -> bool {
         self.conns
             .iter()
@@ -30092,9 +29565,9 @@ impl DaroApp {
     fn is_cell_double_click(&mut self, at: (usize, usize)) -> bool {
         let now = Instant::now();
         let window = system_double_click_interval();
-        let double = self
-            .last_cell_click
-            .is_some_and(|(prev, at0)| prev == at && now.duration_since(at0) < window);
+        let double = self.last_cell_click.is_some_and(|(prev, at0)| {
+            prev == at && now.duration_since(at0) < window
+        });
         self.last_cell_click = if double { None } else { Some((at, now)) };
         double
     }
@@ -30125,7 +29598,13 @@ impl DaroApp {
         if t.design || t.query || self.tab_read_only(t) {
             return;
         }
-        let tab = (t.conn_name.clone(), t.db, t.schema, t.cat, t.obj);
+        let tab = (
+            t.conn_name.clone(),
+            t.db,
+            t.schema,
+            t.cat,
+            t.obj,
+        );
         let order = visible_data_order(t);
         let value = if disp < order.len() {
             t.data
@@ -30223,7 +29702,11 @@ impl DaroApp {
         drag: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.cell_editing.as_ref().is_some_and(|e| e.at != (0, cix)) {
+        if self
+            .cell_editing
+            .as_ref()
+            .is_some_and(|e| e.at != (0, cix))
+        {
             self.commit_cell_edit(cx);
         }
         let Some(ix) = self.grid_ready() else { return };
@@ -30320,18 +29803,16 @@ impl DaroApp {
             return;
         }
         let ri = at.0 - order;
-        if !t
-            .inserted
-            .get(ri)
-            .is_some_and(|r| r.iter().all(String::is_empty))
-        {
+        if !t.inserted.get(ri).is_some_and(|r| r.iter().all(String::is_empty)) {
             return;
         }
         t.inserted.remove(ri);
         // 这行是临时补出来的：收回后若撤销栈顶恰好与现状一致（补行快照），
         // 一并弹掉，别留一步「撤销没反应」的空操作
         if t.undo.last().is_some_and(|s| {
-            s.data == t.data && s.inserted == t.inserted && s.row_keys == t.row_keys
+            s.data == t.data
+                && s.inserted == t.inserted
+                && s.row_keys == t.row_keys
         }) {
             t.undo.pop();
         }
@@ -30589,10 +30070,7 @@ impl DaroApp {
         obj: usize,
     ) -> Option<String> {
         let conn = self.conns.iter().find(|c| c.name == conn_name)?;
-        let schema_name = catalog::schemas(conn, db)
-            .get(schema)
-            .copied()
-            .unwrap_or("");
+        let schema_name = catalog::schemas(conn, db).get(schema).copied().unwrap_or("");
         // 目录还没加载时名字取不到：退回空串也要给键，列宽 / 列序不能因此失效
         let obj_name = catalog::objects(conn, db, schema_name, cat)
             .get(obj)
@@ -30719,7 +30197,9 @@ impl DaroApp {
                 let v = if r < order.len() {
                     t.data.get(order[r]).and_then(|row| row.get(cix))
                 } else {
-                    t.inserted.get(r - order.len()).and_then(|row| row.get(cix))
+                    t.inserted
+                        .get(r - order.len())
+                        .and_then(|row| row.get(cix))
                 };
                 cells.push(v.cloned().unwrap_or_default());
             }
@@ -30761,11 +30241,7 @@ impl DaroApp {
             .map(|line| line.split('\t').map(str::to_string).collect())
             .collect();
         // 复制的文本末尾带换行：最后那行空的不是用户要贴的数据
-        if matrix.len() > 1
-            && matrix
-                .last()
-                .is_some_and(|r| r.iter().all(String::is_empty))
-        {
+        if matrix.len() > 1 && matrix.last().is_some_and(|r| r.iter().all(String::is_empty)) {
             matrix.pop();
         }
         if matrix.is_empty() {
@@ -30793,9 +30269,7 @@ impl DaroApp {
             for line in &matrix {
                 let mut row = vec![String::new(); t.cols.len()];
                 for (dc, val) in line.iter().enumerate() {
-                    let Some(Some(cix)) = map.get(dc) else {
-                        continue;
-                    };
+                    let Some(Some(cix)) = map.get(dc) else { continue };
                     if let Some(cell) = row.get_mut(*cix) {
                         *cell = val.clone();
                     }
@@ -30850,9 +30324,7 @@ impl DaroApp {
         let mut changed = false;
         let mut write_row = |row: &mut Vec<String>, line: &[String]| {
             for (dc, val) in line.iter().enumerate() {
-                let Some(&cix) = disp_cols.get(c0 + dc) else {
-                    break;
-                };
+                let Some(&cix) = disp_cols.get(c0 + dc) else { break };
                 if let Some(cell) = row.get_mut(cix)
                     && *cell != *val
                 {
@@ -30898,9 +30370,7 @@ impl DaroApp {
         let Some(ix) = self.active_tab.checked_sub(1) else {
             return;
         };
-        let Some(t) = self.opened.get_mut(ix) else {
-            return;
-        };
+        let Some(t) = self.opened.get_mut(ix) else { return };
         if t.design || t.query || t.load.is_some() {
             return;
         }
@@ -30918,9 +30388,7 @@ impl DaroApp {
         let Some(ix) = self.active_tab.checked_sub(1) else {
             return;
         };
-        let Some(t) = self.opened.get_mut(ix) else {
-            return;
-        };
+        let Some(t) = self.opened.get_mut(ix) else { return };
         if t.design || t.query || t.load.is_some() {
             return;
         }
@@ -31047,7 +30515,11 @@ impl DaroApp {
         let Some(t) = self.opened.get(tab_ix) else {
             return;
         };
-        let cur = t.cell.0.saturating_sub(page_start).min(local_rows - 1);
+        let cur = t
+            .cell
+            .0
+            .saturating_sub(page_start)
+            .min(local_rows - 1);
         let before = scroll.offset();
         let (next, _) = wheel_apply(
             scroll,
@@ -31293,9 +30765,7 @@ impl DaroApp {
             return;
         };
         let Some(t) = self.opened.get(ix) else { return };
-        let Some(key) = self.grid_layout_key(t) else {
-            return;
-        };
+        let Some(key) = self.grid_layout_key(t) else { return };
         self.col_resize = Some(GridResize {
             at: GridResizeAt::Table {
                 tab: (t.conn_name.clone(), t.db, t.schema, t.cat, t.obj),
@@ -31336,9 +30806,7 @@ impl DaroApp {
             return;
         };
         let Some(t) = self.opened.get(ix) else { return };
-        let Some(key) = self.grid_layout_key(t) else {
-            return;
-        };
+        let Some(key) = self.grid_layout_key(t) else { return };
         let auto = grid_auto_col_widths(t);
         let widths = t
             .col_order()
@@ -31425,9 +30893,7 @@ impl DaroApp {
             cx.notify();
             return;
         }
-        let Some(d) = self.col_drag.take() else {
-            return;
-        };
+        let Some(d) = self.col_drag.take() else { return };
         let Some(ix) = self.opened.iter().position(|t| same_tab(t, &d.tab)) else {
             return;
         };
@@ -31500,7 +30966,7 @@ impl DaroApp {
         };
         if self.tab_read_only(tab) {
             let dark = self.dark;
-            prompt_dialog::open_notice(dark, "只读", "该连接为只读，暂不支持写回".to_string(), cx);
+            prompt_dialog::open_notice(dark, "只读", "MongoDB 连接为只读，暂不支持写回".to_string(), cx);
             return;
         }
         let Some(conn) = self.conns.iter().find(|c| c.name == tab.conn_name).cloned() else {
@@ -31629,7 +31095,8 @@ impl DaroApp {
         }
         if let Some(t) = self.opened.get_mut(ix) {
             if !t.inserted.is_empty() {
-                t.data.extend(t.inserted.drain(..).map(std::sync::Arc::new));
+                t.data
+                    .extend(t.inserted.drain(..).map(std::sync::Arc::new));
             }
             t.baseline = t.data.clone();
             t.undo.clear();
@@ -31879,7 +31346,12 @@ impl DaroApp {
     /// 还没出行，就没有可导的东西（菜单项跟着置灰）。
     fn active_export_result(&self) -> Option<(u64, usize)> {
         let qid = self.active_query_id()?;
-        let q = self.opened.iter().find(|t| t.qid == qid)?.qstate.as_ref()?;
+        let q = self
+            .opened
+            .iter()
+            .find(|t| t.qid == qid)?
+            .qstate
+            .as_ref()?;
         let oi = q.pane.checked_sub(2)?;
         q.outcomes
             .get(oi)
@@ -31891,7 +31363,12 @@ impl DaroApp {
     /// + 正在显示的页签号。没有查询页签时返回 None，菜单只剩置灰的说明行。
     fn active_result_panes(&self) -> Option<(Vec<(usize, String, bool)>, usize)> {
         let qid = self.active_query_id()?;
-        let q = self.opened.iter().find(|t| t.qid == qid)?.qstate.as_ref()?;
+        let q = self
+            .opened
+            .iter()
+            .find(|t| t.qid == qid)?
+            .qstate
+            .as_ref()?;
         if q.outcomes.is_empty() {
             return None;
         }
@@ -31950,7 +31427,9 @@ impl DaroApp {
 
     fn active_data_tab_mut(&mut self) -> Option<&mut OpenTab> {
         let ix = self.active_tab.checked_sub(1)?;
-        self.opened.get_mut(ix).filter(|t| !t.design && !t.query)
+        self.opened
+            .get_mut(ix)
+            .filter(|t| !t.design && !t.query)
     }
 
     /// 漏斗按钮：开关态 + 4 态徽标。
@@ -31990,7 +31469,11 @@ impl DaroApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.filter_toggle(cx);
             }))
-            .child(art::icon(art::Glyph::Zed(ZedIcon::FilterFunnel), 16., fg))
+            .child(art::icon(
+                art::Glyph::Zed(ZedIcon::FilterFunnel),
+                16.,
+                fg,
+            ))
             .when_some(badge, |this, (icon, color)| {
                 this.child(
                     div()
@@ -32107,7 +31590,8 @@ impl DaroApp {
                     t.filter.model.items.remove(ix);
                     if ix < t.filter.model.conns.len() {
                         t.filter.model.conns.remove(ix);
-                    } else if !t.filter.model.conns.is_empty() && ix == t.filter.model.items.len() {
+                    } else if !t.filter.model.conns.is_empty() && ix == t.filter.model.items.len()
+                    {
                         t.filter.model.conns.pop();
                     }
                 }
@@ -32190,21 +31674,19 @@ impl DaroApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(t) = self.active_data_tab() else {
-            return;
-        };
+        let Some(t) = self.active_data_tab() else { return };
         let Some(filter::FNode::Crit(c)) = filter_node_at(&t.filter.model, &path) else {
             return;
         };
         let col = c.col;
-        let col_name = t.cols.get(col).map(|m| m.name.as_str()).unwrap_or("?");
+        let col_name = t
+            .cols
+            .get(col)
+            .map(|m| m.name.as_str())
+            .unwrap_or("?");
         let title: &'static str = Box::leak(format!("输入筛选值 - {col_name}").into_boxed_str());
         let v1 = c.v1.clone();
-        let v2 = if c.op.arity().1 {
-            Some(c.v2.clone())
-        } else {
-            None
-        };
+        let v2 = if c.op.arity().1 { Some(c.v2.clone()) } else { None };
         let distinct = filter::distinct_values(&t.data, col);
         let parent = cx.entity().clone();
         let dark = self.dark;
@@ -32223,7 +31705,13 @@ impl DaroApp {
         let _ = window;
     }
 
-    fn filter_set_value(&mut self, path: &[usize], _which: u8, v1: String, v2: Option<String>) {
+    fn filter_set_value(
+        &mut self,
+        path: &[usize],
+        _which: u8,
+        v1: String,
+        v2: Option<String>,
+    ) {
         if let Some(t) = self.active_data_tab_mut() {
             if let Some(filter::FNode::Crit(c)) = filter_node_at_mut(&mut t.filter.model, path) {
                 c.v1 = v1;
@@ -32255,9 +31743,7 @@ impl DaroApp {
             return;
         }
         let dark = self.dark;
-        let Some(t) = self.active_data_tab_mut() else {
-            return;
-        };
+        let Some(t) = self.active_data_tab_mut() else { return };
         // 文本模式：先把当前视图的编辑器正文解析回模型 / 排序
         let mut parse_err: Option<String> = None;
         if t.filter.text_mode {
@@ -32387,7 +31873,12 @@ impl DaroApp {
         .detach();
     }
 
-    fn filter_switch_mode(&mut self, text_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn filter_switch_mode(
+        &mut self,
+        text_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let conn_kind = self.filter_conn_kind();
         if let Some(t) = self.active_data_tab_mut() {
             if t.filter.text_mode == text_mode {
@@ -32500,11 +31991,11 @@ impl DaroApp {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.filter_set_view(sv, window, cx);
                 }))
-                .child(div().flex_none().child(art::icon(
-                    glyph,
-                    18.,
-                    if active { to_hsla(accent) } else { muted },
-                )))
+                .child(
+                    div()
+                        .flex_none()
+                        .child(art::icon(glyph, 18., if active { to_hsla(accent) } else { muted })),
+                )
                 .test_support()
         };
         let rail = v_flex()
@@ -32846,11 +32337,7 @@ impl DaroApp {
         let fg = to_hsla(p.foreground);
         let active = t.filter.text_mode == text_mode;
         let label = if text_mode { "文本" } else { "创建工具" };
-        let id = if text_mode {
-            "fp/mode-text"
-        } else {
-            "fp/mode-tool"
-        };
+        let id = if text_mode { "fp/mode-text" } else { "fp/mode-tool" };
         let (ring, fill) = if active {
             let solid = to_hsla(if self.dark { 0x4da3e8 } else { 0x005fb8 });
             (solid, solid)
@@ -32882,9 +32369,7 @@ impl DaroApp {
                     .border_1()
                     .border_color(ring)
                     .bg(fill)
-                    .when(active, |s| {
-                        s.child(div().size(px(5.)).rounded_full().bg(to_hsla(0xffffff)))
-                    }),
+                    .when(active, |s| s.child(div().size(px(5.)).rounded_full().bg(to_hsla(0xffffff)))),
             )
             .child(div().text_size(px(13.)).text_color(fg).child(label))
             .test_support()
@@ -32919,6 +32404,7 @@ impl DaroApp {
             )
             .into_any_element()
     }
+
 
     fn filter_criteria_band(
         &self,
@@ -32977,7 +32463,13 @@ impl DaroApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
-            .child(v_flex().w_full().flex_none().py(px(4.)).children(rows))
+            .child(
+                v_flex()
+                    .w_full()
+                    .flex_none()
+                    .py(px(4.))
+                    .children(rows),
+            )
             .into_any_element()
     }
 
@@ -33011,21 +32503,12 @@ impl DaroApp {
                 h_flex()
                     .items_end()
                     .gap(px(1.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(to_hsla(accent))
-                            .child("( )"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(9.))
-                            .text_color(to_hsla(accent))
-                            .child("+"),
-                    )
+                    .child(div().text_size(px(12.)).text_color(to_hsla(accent)).child("( )"))
+                    .child(div().text_size(px(9.)).text_color(to_hsla(accent)).child("+"))
                     .into_any_element()
             } else {
-                art::icon(art::Glyph::Zed(ZedIcon::Plus), 12., to_hsla(accent)).into_any_element()
+                art::icon(art::Glyph::Zed(ZedIcon::Plus), 12., to_hsla(accent))
+                    .into_any_element()
             })
             .test_support()
             .into_any_element()
@@ -33102,10 +32585,7 @@ impl DaroApp {
             div()
                 .id(rid(&format!(
                     "{id}/{}",
-                    pp.iter()
-                        .map(|n| n.to_string())
-                        .collect::<Vec<_>>()
-                        .join("-")
+                    pp.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("-")
                 )))
                 .min_w(px(22.))
                 .h(px(18.))
@@ -33128,18 +32608,8 @@ impl DaroApp {
                     h_flex()
                         .items_end()
                         .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(to_hsla(accent))
-                                .child("( )"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(8.))
-                                .text_color(to_hsla(accent))
-                                .child("+"),
-                        )
+                        .child(div().text_size(px(11.)).text_color(to_hsla(accent)).child("( )"))
+                        .child(div().text_size(px(8.)).text_color(to_hsla(accent)).child("+"))
                         .into_any_element()
                 } else {
                     art::icon(art::Glyph::Zed(ZedIcon::Plus), 12., to_hsla(accent))
@@ -33149,7 +32619,11 @@ impl DaroApp {
         };
         match node {
             filter::FNode::Crit(c) => {
-                let col_name = t.cols.get(c.col).map(|m| m.name.as_str()).unwrap_or("?");
+                let col_name = t
+                    .cols
+                    .get(c.col)
+                    .map(|m| m.name.as_str())
+                    .unwrap_or("?");
                 let op_label = c.op.label();
                 let value_text = c.value_text(1);
                 let value2_text = if c.op.arity().1 {
@@ -33171,10 +32645,7 @@ impl DaroApp {
                 let path_sel = path.to_vec();
                 let row_group: SharedString = format!(
                     "fp-row/{}",
-                    path.iter()
-                        .map(|n| n.to_string())
-                        .collect::<Vec<_>>()
-                        .join("-")
+                    path.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("-")
                 )
                 .into();
                 let col_names: Vec<String> = t.cols.iter().map(|m| m.name.clone()).collect();
@@ -33223,97 +32694,78 @@ impl DaroApp {
                     )
                     // 组内准则的内容相对勾选框缩进，勾选框仍贴行首
                     .child(
-                        Button::new(rid(&format!(
-                            "fp/col/{}",
-                            path_col
-                                .iter()
-                                .map(|n| n.to_string())
-                                .collect::<Vec<_>>()
-                                .join("-")
-                        )))
-                        .ghost()
-                        .when(path.len() > 1, |this| {
-                            this.ml(px(16. * (path.len() - 1) as f32))
-                        })
-                        .with_size(gpui_kit::component::Size::XSmall)
-                        .px(px(2.))
-                        .h(px(18.))
-                        .rounded(px(2.))
-                        .text_color(to_hsla(accent))
-                        .label(col_name)
-                        .dropdown_menu(move |menu, _window, _cx| {
-                            let mut m = menu;
-                            for (ix, name) in col_names.iter().enumerate() {
-                                let p = path_col.clone();
-                                let me = me_col.clone();
-                                m = m.item(PopupMenuItem::new(name.clone()).on_click(
-                                    move |_, _, app_cx| {
-                                        me.update(app_cx, |this, cx| {
-                                            this.filter_set_col(&p, ix, cx);
-                                        });
-                                    },
-                                ));
-                            }
-                            m
-                        }),
+                        Button::new(rid(&format!("fp/col/{}", path_col.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("-"))))
+                            .ghost()
+                            .when(path.len() > 1, |this| {
+                                this.ml(px(16. * (path.len() - 1) as f32))
+                            })
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .px(px(2.))
+                            .h(px(18.))
+                            .rounded(px(2.))
+                            .text_color(to_hsla(accent))
+                            .label(col_name)
+                            .dropdown_menu(move |menu, _window, _cx| {
+                                let mut m = menu;
+                                for (ix, name) in col_names.iter().enumerate() {
+                                    let p = path_col.clone();
+                                    let me = me_col.clone();
+                                    m = m.item(
+                                        PopupMenuItem::new(name.clone())
+                                            .on_click(move |_, _, app_cx| {
+                                                me.update(app_cx, |this, cx| {
+                                                    this.filter_set_col(&p, ix, cx);
+                                                });
+                                            }),
+                                    );
+                                }
+                                m
+                            }),
                     )
                     .child(
-                        Button::new(rid(&format!(
-                            "fp/op/{}",
-                            path_op
-                                .iter()
-                                .map(|n| n.to_string())
-                                .collect::<Vec<_>>()
-                                .join("-")
-                        )))
-                        .ghost()
-                        .with_size(gpui_kit::component::Size::XSmall)
-                        .min_w(px(28.))
-                        .px(px(4.))
-                        .h(px(18.))
-                        .rounded(px(2.))
-                        .text_color(to_hsla(accent))
-                        .label(op_label)
-                        .dropdown_menu(move |menu, _window, _cx| {
-                            let mut m = menu;
-                            for op in filter::ALL_OPS {
-                                // 数值 / bool 列没有「不区分大小写」两档（21 项）
-                                if (numeric || is_bool)
-                                    && matches!(
-                                        op,
-                                        filter::FOp::ContainsCi | filter::FOp::NotContainsCi
-                                    )
-                                {
-                                    continue;
+                        Button::new(rid(&format!("fp/op/{}", path_op.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("-"))))
+                            .ghost()
+                            .with_size(gpui_kit::component::Size::XSmall)
+                            .min_w(px(28.))
+                            .px(px(4.))
+                            .h(px(18.))
+                            .rounded(px(2.))
+                            .text_color(to_hsla(accent))
+                            .label(op_label)
+                            .dropdown_menu(move |menu, _window, _cx| {
+                                let mut m = menu;
+                                for op in filter::ALL_OPS {
+                                    // 数值 / bool 列没有「不区分大小写」两档（21 项）
+                                    if (numeric || is_bool)
+                                        && matches!(
+                                            op,
+                                            filter::FOp::ContainsCi | filter::FOp::NotContainsCi
+                                        )
+                                    {
+                                        continue;
+                                    }
+                                    let label = if op == cur_op {
+                                        format!("✓  {}", op.label())
+                                    } else {
+                                        format!("    {}", op.label())
+                                    };
+                                    let p = path_op.clone();
+                                    let me = me_op.clone();
+                                    m = m.item(
+                                        PopupMenuItem::new(label)
+                                            .on_click(move |_, _, app_cx| {
+                                                me.update(app_cx, |this, cx| {
+                                                    this.filter_set_op(&p, op, cx);
+                                                });
+                                            }),
+                                    );
                                 }
-                                let label = if op == cur_op {
-                                    format!("✓  {}", op.label())
-                                } else {
-                                    format!("    {}", op.label())
-                                };
-                                let p = path_op.clone();
-                                let me = me_op.clone();
-                                m = m.item(PopupMenuItem::new(label).on_click(
-                                    move |_, _, app_cx| {
-                                        me.update(app_cx, |this, cx| {
-                                            this.filter_set_op(&p, op, cx);
-                                        });
-                                    },
-                                ));
-                            }
-                            m
-                        }),
+                                m
+                            }),
                     )
                     .child(
                         div()
-                            .id(rid(&format!(
-                                "fp/v1/{}",
-                                path_val1
-                                    .iter()
-                                    .map(|n| n.to_string())
-                                    .collect::<Vec<_>>()
-                                    .join("-")
-                            )))
+                            .id(rid(&format!("fp/v1/{}", path_val1.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("-"))))
                             .min_w(px(24.))
                             .px(px(4.))
                             .h(px(18.))
@@ -33334,35 +32786,33 @@ impl DaroApp {
                     )
                     .when_some(value2_text, |this, v2| {
                         let path_v2 = path_val2.clone();
-                        this.child(div().text_size(px(11.)).text_color(muted).child("到"))
-                            .child(
-                                div()
-                                    .id(rid(&format!(
-                                        "fp/v2/{}",
-                                        path_v2
-                                            .iter()
-                                            .map(|n| n.to_string())
-                                            .collect::<Vec<_>>()
-                                            .join("-")
-                                    )))
-                                    .min_w(px(24.))
-                                    .px(px(4.))
-                                    .h(px(18.))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(2.))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hover))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.filter_open_value(path_v2.clone(), 2, window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(to_hsla(accent))
-                                            .child(v2),
-                                    ),
-                            )
+                        this.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(muted)
+                                .child("到"),
+                        )
+                        .child(
+                            div()
+                                .id(rid(&format!("fp/v2/{}", path_v2.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("-"))))
+                                .min_w(px(24.))
+                                .px(px(4.))
+                                .h(px(18.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(2.))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.filter_open_value(path_v2.clone(), 2, window, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(to_hsla(accent))
+                                        .child(v2),
+                                ),
+                        )
                     })
                     .child(trail_btn(false))
                     .child(trail_btn(true))
@@ -33416,10 +32866,7 @@ impl DaroApp {
                 let path_sel_shut = path.to_vec();
                 let grp_row: SharedString = format!(
                     "fp-grow/{}",
-                    path.iter()
-                        .map(|n| n.to_string())
-                        .collect::<Vec<_>>()
-                        .join("-")
+                    path.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("-")
                 )
                 .into();
                 let mut rows: Vec<AnyElement> = Vec::new();
@@ -33455,7 +32902,12 @@ impl DaroApp {
                                 });
                             }),
                         )
-                        .child(div().text_size(px(12.)).text_color(fg).child("("))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(fg)
+                                .child("("),
+                        )
                         .child(div().flex_1())
                         .child(
                             div()
@@ -33527,10 +32979,13 @@ impl DaroApp {
                         .test_support()
                         .into_any_element(),
                 );
-                v_flex().children(rows).into_any_element()
+                v_flex()
+                    .children(rows)
+                    .into_any_element()
             }
         }
     }
+
 
     fn filter_sort_chips(
         &self,
@@ -33555,7 +33010,13 @@ impl DaroApp {
             let mut col = v_flex().items_start().gap(px(2.));
             for k in 0..4 {
                 let w = WIDTHS[if asc { k } else { 3 - k }];
-                col = col.child(div().w(px(w)).h(px(2.)).rounded(px(1.)).bg(muted));
+                col = col.child(
+                    div()
+                        .w(px(w))
+                        .h(px(2.))
+                        .rounded(px(1.))
+                        .bg(muted),
+                );
             }
             col
         };
@@ -33694,16 +33155,12 @@ impl DaroApp {
                             });
                             sub.separator()
                                 .item(
-                                    mi("升序排序", |a, i, cx| {
-                                        a.filter_sort_set_dir(i, true, cx)
-                                    })
-                                    .checked(asc),
+                                    mi("升序排序", |a, i, cx| a.filter_sort_set_dir(i, true, cx))
+                                        .checked(asc),
                                 )
                                 .item(
-                                    mi("降序排序", |a, i, cx| {
-                                        a.filter_sort_set_dir(i, false, cx)
-                                    })
-                                    .checked(!asc),
+                                    mi("降序排序", |a, i, cx| a.filter_sort_set_dir(i, false, cx))
+                                        .checked(!asc),
                                 )
                                 .separator()
                                 .item(hint("左移", "Ctrl+Left", |a, i, cx| {
@@ -33714,18 +33171,15 @@ impl DaroApp {
                                 }))
                                 .separator()
                                 .item(mi("复制", |a, i, cx| a.filter_sort_copy(i, cx)))
-                                .item(mi("复制所有排序", |a, i, cx| {
-                                    a.filter_sort_copy_all(i, cx)
-                                }))
+                                .item(mi("复制所有排序", |a, i, cx| a.filter_sort_copy_all(i, cx)))
                                 .item(mi("粘贴", |a, i, cx| a.filter_sort_paste(i, cx)))
                                 .separator()
                                 .item(mi("删除", |a, i, cx| a.filter_del_sort(i, cx)))
-                                .item(mi("清除所有排序", |a, i, cx| {
-                                    a.filter_sort_clear_all(i, cx)
-                                }))
-                                .item(mi("清除所有筛选 & 排序", |a, i, cx| {
-                                    a.filter_clear_all_both(i, cx)
-                                }))
+                                .item(mi("清除所有排序", |a, i, cx| a.filter_sort_clear_all(i, cx)))
+                                .item(mi(
+                                    "清除所有筛选 & 排序",
+                                    |a, i, cx| a.filter_clear_all_both(i, cx),
+                                ))
                         }),
                 )
                 .test_support()
@@ -33926,18 +33380,12 @@ impl DaroApp {
         }
     }
 
+
     /// 取当前数据页签的选中行（按多选区块取；没有区块时退化成当前格）。
     /// 「复制为」四种形式都走这里，块选复制才是整块。
     fn selected_data_rows(
         &self,
-    ) -> Option<(
-        DbKind,
-        String,
-        String,
-        String,
-        Vec<String>,
-        Vec<Vec<String>>,
-    )> {
+    ) -> Option<(DbKind, String, String, String, Vec<String>, Vec<Vec<String>>)> {
         let t = self.active_data_tab()?;
         let conn = self.conns.iter().find(|c| c.name == t.conn_name)?;
         let order = visible_data_order(t);
@@ -33984,10 +33432,7 @@ impl DaroApp {
             .map(|&cix| t.cols.get(cix).map(|c| c.name.clone()).unwrap_or_default())
             .collect();
         let db = t.db.to_string();
-        let schema = catalog::schemas(conn, t.db)
-            .get(t.schema)
-            .unwrap_or(&"")
-            .to_string();
+        let schema = catalog::schemas(conn, t.db).get(t.schema).unwrap_or(&"").to_string();
         let table = catalog::objects(conn, t.db, tab_schema(conn, t), t.cat)
             .get(t.obj)
             .unwrap_or(&"")
@@ -33996,27 +33441,21 @@ impl DaroApp {
     }
 
     fn copy_as_insert(&self, cx: &mut Context<Self>) {
-        let Some((kind, db, schema, table, cols, rows)) = self.selected_data_rows() else {
-            return;
-        };
+        let Some((kind, db, schema, table, cols, rows)) = self.selected_data_rows() else { return };
         let cols: Vec<&str> = cols.iter().map(|s| s.as_str()).collect();
         let sql = copy_as_insert(kind, &db, &schema, &table, &cols, &rows);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql));
     }
 
     fn copy_as_update(&self, cx: &mut Context<Self>) {
-        let Some((kind, db, schema, table, cols, rows)) = self.selected_data_rows() else {
-            return;
-        };
+        let Some((kind, db, schema, table, cols, rows)) = self.selected_data_rows() else { return };
         let cols: Vec<&str> = cols.iter().map(|s| s.as_str()).collect();
         let sql = copy_as_update(kind, &db, &schema, &table, &cols, &rows);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql));
     }
 
     fn copy_as_select(&self, cx: &mut Context<Self>) {
-        let Some((kind, db, schema, table, cols, rows)) = self.selected_data_rows() else {
-            return;
-        };
+        let Some((kind, db, schema, table, cols, rows)) = self.selected_data_rows() else { return };
         let cols: Vec<&str> = cols.iter().map(|s| s.as_str()).collect();
         let sql = copy_as_select(kind, &db, &schema, &table, &cols, &rows);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql));
@@ -34336,15 +33775,15 @@ impl DaroApp {
                     (Some(self.cat_count_for(conn.kind)), "类别")
                 }
             }
-            Act::Schema(c, _, _) => (Some(self.cat_count_for(self.conns[c].kind)), "类别"),
+            Act::Schema(c, _, _) => (
+                Some(self.cat_count_for(self.conns[c].kind)),
+                "类别",
+            ),
             Act::Cat(c, d, s, k) => {
                 let conn = &self.conns[c];
                 let db = catalog::databases(conn).get(d).copied().unwrap_or("");
                 let schema = catalog::schemas(conn, db).get(s).copied().unwrap_or("");
-                (
-                    Some(self.objects_of(conn, db, schema, k).len()),
-                    CATEGORIES[k].0,
-                )
+                (Some(self.objects_of(conn, db, schema, k).len()), CATEGORIES[k].0)
             }
             Act::Obj(..) | Act::Col(..) | Act::ObjGroup(..) | Act::Sub(..) => (None, ""),
         }
@@ -34356,12 +33795,7 @@ impl DaroApp {
             return h_flex().into_any_element();
         };
         let conn = &self.conns[c];
-        let mut items = vec![breadcrumb(
-            art::Glyph::Conn(conn.kind),
-            0x3d7fd0,
-            &conn.name,
-            fg,
-        )];
+        let mut items = vec![breadcrumb(art::Glyph::Conn(conn.kind), 0x3d7fd0, &conn.name, fg)];
         if let Some(db) = self.sel_db_name() {
             items.push(breadcrumb(art::Glyph::Db, 0x1e9e63, db, fg));
         }
@@ -34369,12 +33803,7 @@ impl DaroApp {
             items.push(breadcrumb(art::Glyph::Schema, 0x6b7785, s, fg));
         }
         if let Some(cat) = self.pane_cat() {
-            items.push(breadcrumb(
-                CATEGORIES[cat].1,
-                0x1e9e63,
-                CATEGORIES[cat].0,
-                fg,
-            ));
+            items.push(breadcrumb(CATEGORIES[cat].1, 0x1e9e63, CATEGORIES[cat].0, fg));
         }
         // Zed `Breadcrumb`：条目之间夹一枚 `ChevronRight` 分隔，间距 4px
         let muted = to_hsla(self.pal().subtle_foreground);
@@ -34500,10 +33929,7 @@ impl DaroApp {
             .sel_db_name()
             .map(str::to_string)
             .unwrap_or_else(|| conn.database.clone());
-        let schema = self
-            .sel_schema_name()
-            .map(str::to_string)
-            .unwrap_or_default();
+        let schema = self.sel_schema_name().map(str::to_string).unwrap_or_default();
         let sql = tool_sql(view, conn.kind, &db);
         let target = backend::Target::of(&conn, &db, &schema);
         let (Some(target), Some(sql)) = (target, sql) else {
@@ -34525,9 +33951,7 @@ impl DaroApp {
                 .spawn(async move { target.run_script(&worker_job, &stmts, true, None) })
                 .await;
             let _ = win.update(cx, |_, _, app| {
-                let Some(entity) = entity.upgrade() else {
-                    return;
-                };
+                let Some(entity) = entity.upgrade() else { return };
                 entity.update(app, |a, cx| a.tool_loaded(ticket, view, run, cx));
             });
         })
@@ -34561,14 +33985,12 @@ impl DaroApp {
                     .filter_map(|row| row.into_iter().next())
                     .collect();
                 if rows.is_empty() {
-                    self.tool_note = Some(
-                        match view {
-                            ToolView::Users => "没有用户",
-                            ToolView::Tablespace => "没有表空间",
-                            ToolView::Events => "没有事件",
-                        }
-                        .to_string(),
-                    );
+                    self.tool_note = Some(match view {
+                        ToolView::Users => "没有用户",
+                        ToolView::Tablespace => "没有表空间",
+                        ToolView::Events => "没有事件",
+                    }
+                    .to_string());
                 }
                 self.tool_rows = rows;
             }
@@ -34597,7 +34019,12 @@ impl DaroApp {
             .and_then(|ix| self.conns.get(ix))
             .cloned()
         else {
-            prompt_dialog::open_notice(dark, "未选择连接", "请先在左侧选择连接。".to_string(), cx);
+            prompt_dialog::open_notice(
+                dark,
+                "未选择连接",
+                "请先在左侧选择连接。".to_string(),
+                cx,
+            );
             return;
         };
         let Some(name) = self.tool_sel.and_then(|ix| self.tool_rows.get(ix)).cloned() else {
@@ -34662,24 +34089,9 @@ impl DaroApp {
         // 按钮顺序照参考界面：编辑 / 新建 / 删除，用户面板多一个权限管理员。
         let buttons: &[(&'static str, art::Glyph, u32, &'static str)] = match view {
             ToolView::Users => &[
-                (
-                    "tool-edit",
-                    art::Glyph::Asset("TB_User"),
-                    0x3f8fbf,
-                    "编辑用户",
-                ),
-                (
-                    "tool-new",
-                    art::Glyph::Asset("TB_New"),
-                    0x2fa84f,
-                    "新建用户",
-                ),
-                (
-                    "tool-del",
-                    art::Glyph::Asset("TB_Delete"),
-                    0xd05b5b,
-                    "删除用户",
-                ),
+                ("tool-edit", art::Glyph::Asset("TB_User"), 0x3f8fbf, "编辑用户"),
+                ("tool-new", art::Glyph::Asset("TB_New"), 0x2fa84f, "新建用户"),
+                ("tool-del", art::Glyph::Asset("TB_Delete"), 0xd05b5b, "删除用户"),
                 (
                     "tool-admin",
                     art::Glyph::Asset("TB_User_Privileges_Manager"),
@@ -34688,44 +34100,14 @@ impl DaroApp {
                 ),
             ],
             ToolView::Tablespace => &[
-                (
-                    "tool-edit",
-                    art::Glyph::Asset("TB_Design"),
-                    0x3f8fbf,
-                    "编辑表空间",
-                ),
-                (
-                    "tool-new",
-                    art::Glyph::Asset("TB_New"),
-                    0x2fa84f,
-                    "新建表空间",
-                ),
-                (
-                    "tool-del",
-                    art::Glyph::Asset("TB_Delete"),
-                    0xd05b5b,
-                    "删除表空间",
-                ),
+                ("tool-edit", art::Glyph::Asset("TB_Design"), 0x3f8fbf, "编辑表空间"),
+                ("tool-new", art::Glyph::Asset("TB_New"), 0x2fa84f, "新建表空间"),
+                ("tool-del", art::Glyph::Asset("TB_Delete"), 0xd05b5b, "删除表空间"),
             ],
             ToolView::Events => &[
-                (
-                    "tool-edit",
-                    art::Glyph::Asset("TB_Design"),
-                    0x3f8fbf,
-                    "设计事件",
-                ),
-                (
-                    "tool-new",
-                    art::Glyph::Asset("TB_New"),
-                    0x2fa84f,
-                    "新建事件",
-                ),
-                (
-                    "tool-del",
-                    art::Glyph::Asset("TB_Delete"),
-                    0xd05b5b,
-                    "删除事件",
-                ),
+                ("tool-edit", art::Glyph::Asset("TB_Design"), 0x3f8fbf, "设计事件"),
+                ("tool-new", art::Glyph::Asset("TB_New"), 0x2fa84f, "新建事件"),
+                ("tool-del", art::Glyph::Asset("TB_Delete"), 0xd05b5b, "删除事件"),
             ],
         };
         let mut bar = h_flex()
@@ -34914,12 +34296,7 @@ impl DaroApp {
                 this.open_tool_view(view, window, cx);
             }))
             .child(art::icon(glyph, 15., to_hsla(p.muted_foreground)))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(to_hsla(p.foreground))
-                    .child(label),
-            )
+            .child(div().text_xs().text_color(to_hsla(p.foreground)).child(label))
             .test_support()
             .into_any_element()
     }
@@ -35008,7 +34385,13 @@ impl DaroApp {
         let left = if self.show_tree { self.left_w } else { 0. };
         let right = if self.show_info { self.right_w } else { 0. };
         let mut regions = Vec::with_capacity(6);
-        let region = |name, x, y, w, h| block_win::Region { name, x, y, w, h };
+        let region = |name, x, y, w, h| block_win::Region {
+            name,
+            x,
+            y,
+            w,
+            h,
+        };
         regions.push(region("标题栏", 0., 0., w, TITLE_H));
         regions.push(region("工具条", 0., TITLE_H, w, RIBBON_H));
         if left > 0. {
@@ -35031,11 +34414,7 @@ impl DaroApp {
 
 impl Render for DaroApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t0 = if perf_log() {
-            Some(Instant::now())
-        } else {
-            None
-        };
+        let t0 = if perf_log() { Some(Instant::now()) } else { None };
         // 后台回执靠这个句柄落地（测试 / 失焦时 active_window 可能为空）
         self.win = Some(window.window_handle());
         // 建窗时设过的红绿灯位置会被 AppKit 首次上屏的重排顶回去，激活后补设一次。
@@ -35067,18 +34446,28 @@ impl Render for DaroApp {
         }
         // 树 / 面板这一帧从 catalog 读到的未命中项已经排进队列，帧尾把它们
         // 投到后台线程（defer_in：渲染中途不起任务，也不占这条线程）。
-        cx.defer_in(window, |this, window, cx| this.pump_catalog(window, cx));
+        cx.defer_in(window, |this, window, cx| {
+            this.pump_catalog(window, cx)
+        });
         // 右栏 DDL / 依赖页同样按需取数：切到哪页才发哪一页的目录查询。
-        cx.defer_in(window, |this, window, cx| this.pump_info_ddl(window, cx));
-        cx.defer_in(window, |this, window, cx| this.pump_info_deps(window, cx));
+        cx.defer_in(window, |this, window, cx| {
+            this.pump_info_ddl(window, cx)
+        });
+        cx.defer_in(window, |this, window, cx| {
+            this.pump_info_deps(window, cx)
+        });
         // 右键菜单里确认过的表操作也在这一帧尾投出去（同一个时机、同一套回执）
-        cx.defer_in(window, |this, window, cx| this.pump_table_ops(window, cx));
+        cx.defer_in(window, |this, window, cx| {
+            this.pump_table_ops(window, cx)
+        });
         // issue #29：确认过的删行在帧尾直接删除并写回，不再等底部 ✓
         cx.defer_in(window, |this, _window, cx| {
             this.pump_pending_row_deletes(cx)
         });
         // 删库 / 删模式确认后的任务同样帧尾投递（确认回调侧拿不到 cx）
-        cx.defer_in(window, |this, _window, cx| this.pump_drop_jobs(cx));
+        cx.defer_in(window, |this, _window, cx| {
+            this.pump_drop_jobs(cx)
+        });
         // 粘贴表批次同样在帧尾起后台任务
         cx.defer_in(window, |this, window, cx| {
             this.pump_table_copies(window, cx)
@@ -35150,15 +34539,12 @@ impl Render for DaroApp {
                     .left(px(0.))
                     .right(px(0.))
                     .bottom_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.menus_open = false;
-                            this.open_menu = None;
-                            cx.notify();
-                        }),
-                    ),
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.menus_open = false;
+                        this.open_menu = None;
+                        cx.notify();
+                    })),
             );
         }
         // Ribbon「其它」下拉：透明背板接外部点击，弹层对在按钮正下方。
@@ -35300,6 +34686,7 @@ fn draw_window_controls(window: &Window) -> bool {
     }
 }
 
+
 impl DaroApp {
     /// 自绘标题栏：☰ / logo / 应用名在左，菜单条（点开才铺开）之后整段
     /// （面包屑 + 空白）可拖动，右侧窗口按钮。
@@ -35353,7 +34740,12 @@ impl DaroApp {
                     .flex_none()
                     .items_center()
                     .pl(px(8.))
-                    .child(div().text_xs().text_color(fg).child("daro")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(fg)
+                            .child("daro"),
+                    ),
             )
             .when(bar_shown, |s| s.child(self.menu_bar(cx)))
             // 面包屑和右侧空白同属一条拖动带：整段（菜单栏到窗口按钮之间）都能按住拖窗口。
@@ -35413,9 +34805,9 @@ impl DaroApp {
                                     this.title_drag = false;
                                     window.start_window_move();
                                 }
-                            },
-                        ))
-                    })
+                            }))
+                        },
+                    )
                     .when(!bar_shown, |s| {
                         s.child(
                             div()
@@ -35460,7 +34852,9 @@ impl DaroApp {
                     .items_center()
                     .gap(px(2.))
                     .pr(px(6.))
-                    .when(self.update.is_some(), |s| s.child(self.update_button(cx)))
+                    .when(self.update.is_some(), |s| {
+                        s.child(self.update_button(cx))
+                    })
                     .child(
                         div()
                             .id("theme-toggle")
@@ -35503,7 +34897,11 @@ impl DaroApp {
                             .on_click(cx.listener(|_, _, _, _| {
                                 crate::about_dialog::open_link(crate::about_dialog::GITHUB_HOME);
                             }))
-                            .child(Icon::new(ZedIcon::Github).with_size(px(15.)).text_color(fg)),
+                            .child(
+                                Icon::new(ZedIcon::Github)
+                                    .with_size(px(15.))
+                                    .text_color(fg),
+                            ),
                     ),
             )
             .when(!native_menus, |s| s.child(self.app_menu_button(cx)))
@@ -35856,7 +35254,13 @@ impl DaroApp {
             .bg(bg)
             .border_b_1()
             .border_color(border)
-            .child(h_flex().h_full().items_center().gap(px(1.)).children(tiles))
+            .child(
+                h_flex()
+                    .h_full()
+                    .items_center()
+                    .gap(px(1.))
+                    .children(tiles),
+            )
             .child(div().flex_1())
     }
 
@@ -35912,12 +35316,8 @@ impl DaroApp {
                 )
             })
             // 分栏缝：5px 透明热区压在左右栏内侧边缘，hover / 拖动中亮一条淡主色。
-            .when(self.show_tree, |s| {
-                s.child(self.side_splitter(Side::Left, cx))
-            })
-            .when(self.show_info, |s| {
-                s.child(self.side_splitter(Side::Right, cx))
-            })
+            .when(self.show_tree, |s| s.child(self.side_splitter(Side::Left, cx)))
+            .when(self.show_info, |s| s.child(self.side_splitter(Side::Right, cx)))
             // 拖动期间盖一层透明板：鼠标划过树 / 网格不会误点，move / up 一律收到。
             .when(self.side_drag.is_some(), |s| {
                 s.child(
@@ -35984,7 +35384,9 @@ impl DaroApp {
             .absolute()
             .top(px(0.))
             .bottom(px(0.))
-            .when(side == Side::Left, |s| s.left(px(w - SIDE_SPLITTER_W / 2.)))
+            .when(side == Side::Left, |s| {
+                s.left(px(w - SIDE_SPLITTER_W / 2.))
+            })
             .when(side == Side::Right, |s| {
                 s.right(px(w - SIDE_SPLITTER_W / 2.))
             })
@@ -36154,8 +35556,7 @@ impl DaroApp {
                 let want = if y < cur { y } else { y + ROW_H - view_h };
                 // 超出内容高度时布局自己会夹到最大偏移，这里不再用上一帧的
                 // max_offset（刚展开时它还是旧值，会把目标行卡在半屏）。
-                self.tree_scroll
-                    .set_offset(point(px(0.), px(-want.max(0.))));
+                self.tree_scroll.set_offset(point(px(0.), px(-want.max(0.))));
             }
         }
 
@@ -36303,7 +35704,11 @@ impl DaroApp {
                                 input.update(cx, |s, cx| s.focus(window, cx));
                             }
                         }))
-                        .child(art::icon(art::Glyph::Asset("BTN_SEARCH"), 16., ink.muted)),
+                        .child(art::icon(
+                            art::Glyph::Asset("BTN_SEARCH"),
+                            16.,
+                            ink.muted,
+                        )),
                 )
             })
             .when_some(self.search_input.clone(), |s, input| {
@@ -36378,7 +35783,11 @@ impl DaroApp {
                         cx.notify();
                     }))
                     .child(art::icon(
-                        art::Glyph::Asset(if active { "TB_Starred" } else { "TB_Unstarred" }),
+                        art::Glyph::Asset(if active {
+                            "TB_Starred"
+                        } else {
+                            "TB_Unstarred"
+                        }),
                         16.,
                         toggle_ink(ink, active),
                     ))
@@ -36425,7 +35834,11 @@ impl DaroApp {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.collapse_tree(cx)))
                     // 参考界面树底的折叠按钮：上下双箭头
-                    .child(art::icon(art::Glyph::Asset("COLLAPSE_ALL"), 16., ink.muted))
+                    .child(art::icon(
+                        art::Glyph::Asset("COLLAPSE_ALL"),
+                        16.,
+                        ink.muted,
+                    ))
             })
     }
 
@@ -36567,12 +35980,7 @@ impl DaroApp {
                         cx.notify();
                     });
                 })
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(accent)
-                        .child("全部清除"),
-                )
+                .child(div().text_size(px(12.)).text_color(accent).child("全部清除"))
         };
 
         // 锚在漏斗按钮正下方（见 tree_filter_anchor），压在树和工作区之上。
@@ -36653,8 +36061,14 @@ impl DaroApp {
         if parts.is_empty() {
             return Vec::new();
         }
-        let mut rows =
-            vec![self.conn_row_elem(ix, base, Some(caret(true)), Some(q), &head_ink, cx)];
+        let mut rows = vec![self.conn_row_elem(
+            ix,
+            base,
+            Some(caret(true)),
+            Some(q),
+            &head_ink,
+            cx,
+        )];
         for part in parts {
             rows.extend(part);
         }
@@ -36708,8 +36122,15 @@ impl DaroApp {
         if !any {
             return Vec::new();
         }
-        let mut rows =
-            vec![self.db_row_elem(ix, dix, db_base, Some(caret(true)), Some(q), ink, cx)];
+        let mut rows = vec![self.db_row_elem(
+            ix,
+            dix,
+            db_base,
+            Some(caret(true)),
+            Some(q),
+            ink,
+            cx,
+        )];
         for part in parts {
             rows.extend(part);
         }
@@ -36816,10 +36237,7 @@ impl DaroApp {
         };
         let (label, icon) = CATEGORIES[cix];
         let six_val = six.unwrap_or(NO_SCHEMA);
-        let schema = catalog::schemas(conn, db)
-            .get(six_val)
-            .copied()
-            .unwrap_or("");
+        let schema = catalog::schemas(conn, db).get(six_val).copied().unwrap_or("");
         let cat_key = node_key(parent_key, label);
         let objs = self.objects_of(conn, db, schema, cix);
         let indent = cat_base + ui::INDENT_STEP;
@@ -36843,39 +36261,17 @@ impl DaroApp {
                     let obj_key = node_key(&cat_key, obj);
                     let obj_open = self.expanded.contains(&obj_key);
                     rows.push(self.obj_row_elem(
-                        ix,
-                        dix,
-                        six_val,
-                        cix,
-                        oix,
-                        indent,
-                        icon,
-                        obj,
-                        obj_open,
-                        Some(q),
-                        ink,
-                        cx,
+                        ix, dix, six_val, cix, oix, indent, icon, obj, obj_open, Some(q), ink, cx,
                     ));
                     // 查询行没有字段可展开
                     if obj_open && cix != 4 {
                         if cix == 0 {
                             rows.extend(self.table_obj_children(
-                                ix,
-                                dix,
-                                six_val,
-                                cix,
-                                oix,
-                                obj,
-                                &obj_key,
-                                indent,
-                                Some(q),
-                                ink,
-                                cx,
+                                ix, dix, six_val, cix, oix, obj, &obj_key, indent, Some(q), ink, cx,
                             ));
                         } else {
-                            for (colix, col) in catalog::table_columns(conn, db, schema, obj)
-                                .iter()
-                                .enumerate()
+                            for (colix, col) in
+                                catalog::table_columns(conn, db, schema, obj).iter().enumerate()
                             {
                                 rows.push(self.col_row_elem(
                                     ix, dix, six_val, cix, oix, colix, indent + ui::INDENT_STEP, &col.name,
@@ -36895,38 +36291,16 @@ impl DaroApp {
                 let obj_key = node_key(&cat_key, obj);
                 let open = self.expanded.contains(&obj_key);
                 let mut r = vec![self.obj_row_elem(
-                    ix,
-                    dix,
-                    six_val,
-                    cix,
-                    oix,
-                    indent,
-                    icon,
-                    obj,
-                    open,
-                    Some(q),
-                    ink,
-                    cx,
+                    ix, dix, six_val, cix, oix, indent, icon, obj, open, Some(q), ink, cx,
                 )];
                 if open && cix != 4 {
                     if cix == 0 {
                         r.extend(self.table_obj_children(
-                            ix,
-                            dix,
-                            six_val,
-                            cix,
-                            oix,
-                            obj,
-                            &obj_key,
-                            indent,
-                            Some(q),
-                            ink,
-                            cx,
+                            ix, dix, six_val, cix, oix, obj, &obj_key, indent, Some(q), ink, cx,
                         ));
                     } else {
-                        for (colix, col) in catalog::table_columns(conn, db, schema, obj)
-                            .iter()
-                            .enumerate()
+                        for (colix, col) in
+                            catalog::table_columns(conn, db, schema, obj).iter().enumerate()
                         {
                             r.push(self.col_row_elem(
                                 ix, dix, six_val, cix, oix, colix, indent + ui::INDENT_STEP, &col.name,
@@ -36952,18 +36326,7 @@ impl DaroApp {
             if !hits.is_empty() {
                 // 表命中字段时把「字段」分组一并露出来，路径与展开态一致
                 let mut r = vec![self.obj_row_elem(
-                    ix,
-                    dix,
-                    six_val,
-                    cix,
-                    oix,
-                    indent,
-                    icon,
-                    obj,
-                    cix == 0,
-                    Some(q),
-                    ink,
-                    cx,
+                    ix, dix, six_val, cix, oix, indent, icon, obj, cix == 0, Some(q), ink, cx,
                 )];
                 let child_indent = if cix == 0 {
                     r.push(self.obj_group_row_elem(
@@ -36985,17 +36348,8 @@ impl DaroApp {
                 };
                 for colix in hits {
                     r.push(self.col_row_elem(
-                        ix,
-                        dix,
-                        six_val,
-                        cix,
-                        oix,
-                        colix,
-                        child_indent,
-                        cols[colix].name.as_str(),
-                        Some(q),
-                        ink,
-                        cx,
+                        ix, dix, six_val, cix, oix, colix, child_indent,
+                        cols[colix].name.as_str(), Some(q), ink, cx,
                     ));
                 }
                 parts.push(r);
@@ -37206,10 +36560,7 @@ impl DaroApp {
             return Vec::new();
         };
         let six_val = six.unwrap_or(NO_SCHEMA);
-        let schema = catalog::schemas(conn, db)
-            .get(six_val)
-            .copied()
-            .unwrap_or("");
+        let schema = catalog::schemas(conn, db).get(six_val).copied().unwrap_or("");
         let mut rows = Vec::new();
         for (cix, (label, icon)) in CATEGORIES.iter().enumerate() {
             if !catalog::has_category(conn.kind, cix) {
@@ -37253,9 +36604,8 @@ impl DaroApp {
                         ix, dix, six_val, cix, oix, obj, &obj_key, indent, q, ink, cx,
                     ));
                 } else {
-                    for (colix, col) in catalog::table_columns(conn, db, schema, obj)
-                        .iter()
-                        .enumerate()
+                    for (colix, col) in
+                        catalog::table_columns(conn, db, schema, obj).iter().enumerate()
                     {
                         rows.push(self.col_row_elem(
                             ix, dix, six_val, cix, oix, colix, indent + ui::INDENT_STEP, &col.name, q, ink,
@@ -37387,17 +36737,9 @@ impl DaroApp {
         let (_, icon) = CATEGORIES[cix];
         // 分类行本身按引擎可见性铺（见 cat_levels），冷的是它底下的对象清单
         let conn = &self.conns[ix];
-        let db = catalog::databases(conn)
-            .get(dix)
-            .copied()
-            .unwrap_or_default();
-        let schema = catalog::schemas(conn, db)
-            .get(six_val)
-            .copied()
-            .unwrap_or("");
-        let busy = self
-            .loading
-            .contains(&catalog::objects_key(&conn.name, db, schema, cix));
+        let db = catalog::databases(conn).get(dix).copied().unwrap_or_default();
+        let schema = catalog::schemas(conn, db).get(six_val).copied().unwrap_or("");
+        let busy = self.loading.contains(&catalog::objects_key(&conn.name, db, schema, cix));
         let icon = if busy {
             loading_spinner()
         } else {
@@ -37436,18 +36778,9 @@ impl DaroApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let conn = &self.conns[ix];
-        let db = catalog::databases(conn)
-            .get(dix)
-            .copied()
-            .unwrap_or_default();
-        let schema = catalog::schemas(conn, db)
-            .get(six_val)
-            .copied()
-            .unwrap_or("");
-        let busy = obj_open
-            && self
-                .loading
-                .contains(&catalog::columns_key(&conn.name, db, schema, obj));
+        let db = catalog::databases(conn).get(dix).copied().unwrap_or_default();
+        let schema = catalog::schemas(conn, db).get(six_val).copied().unwrap_or("");
+        let busy = obj_open && self.loading.contains(&catalog::columns_key(&conn.name, db, schema, obj));
         let icon = if busy {
             loading_spinner()
         } else {
@@ -37487,14 +36820,8 @@ impl DaroApp {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let conn = &self.conns[ix];
-        let db = catalog::databases(conn)
-            .get(dix)
-            .copied()
-            .unwrap_or_default();
-        let schema = catalog::schemas(conn, db)
-            .get(six_val)
-            .copied()
-            .unwrap_or("");
+        let db = catalog::databases(conn).get(dix).copied().unwrap_or_default();
+        let schema = catalog::schemas(conn, db).get(six_val).copied().unwrap_or("");
         let mut rows = Vec::new();
         let mut parts: Option<catalog::TableParts> = None;
         for (gix, (label, _)) in OBJ_GROUPS.iter().enumerate() {
@@ -37517,9 +36844,7 @@ impl DaroApp {
                 continue;
             }
             if gix == 0 {
-                for (colix, col) in catalog::table_columns(conn, db, schema, obj)
-                    .iter()
-                    .enumerate()
+                for (colix, col) in catalog::table_columns(conn, db, schema, obj).iter().enumerate()
                 {
                     rows.push(self.col_row_elem(
                         ix,
@@ -37536,7 +36861,8 @@ impl DaroApp {
                     ));
                 }
             } else {
-                let p = parts.get_or_insert_with(|| catalog::table_parts(conn, db, schema, obj));
+                let p = parts
+                    .get_or_insert_with(|| catalog::table_parts(conn, db, schema, obj));
                 for (iix, name) in p.group(gix).iter().enumerate() {
                     rows.push(self.sub_row_elem(
                         ix,
@@ -37665,9 +36991,12 @@ impl DaroApp {
             }
             for db in catalog::databases(conn) {
                 if contains_ci(db, q)
-                    || CATEGORIES.iter().enumerate().any(|(cix, (label, _))| {
-                        catalog::has_category(conn.kind, cix) && contains_ci(label, q)
-                    })
+                    || CATEGORIES
+                        .iter()
+                        .enumerate()
+                        .any(|(cix, (label, _))| {
+                            catalog::has_category(conn.kind, cix) && contains_ci(label, q)
+                        })
                 {
                     return true;
                 }
@@ -37823,11 +37152,7 @@ impl DaroApp {
         }
         if t.query {
             // 参考界面查询页签：「查询-N」，编辑过未保存前缀「*」
-            let star = if t.qstate.as_ref().is_some_and(|q| q.dirty) {
-                "*"
-            } else {
-                ""
-            };
+            let star = if t.qstate.as_ref().is_some_and(|q| q.dirty) { "*" } else { "" };
             let seq = t.qstate.as_ref().map(|q| q.seq).unwrap_or(0);
             return format!("{star}查询-{seq}");
         }
@@ -37898,9 +37223,7 @@ impl DaroApp {
             .items_center()
             .cursor_pointer()
             .when(self.active_tab == 0, |s| s.bg(active_bg))
-            .when(self.active_tab > 0, move |s| {
-                s.hover(move |s| s.bg(to_hsla(p.hover)))
-            })
+            .when(self.active_tab > 0, move |s| s.hover(move |s| s.bg(to_hsla(p.hover))))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.active_tab = 0;
                 cx.notify();
@@ -37940,8 +37263,10 @@ impl DaroApp {
                         .justify_center()
                         .rounded(px(2.))
                         .cursor_pointer()
-                        .when(!active, |s| s.opacity(0.)) // 非活动页签默认透明
-                        .hover(move |s| s.opacity(1.).bg(to_hsla(p.hover)))
+                        .when(!active, |s| s.opacity(0.))  // 非活动页签默认透明
+                        .hover(move |s| {
+                            s.opacity(1.).bg(to_hsla(p.hover))
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.close_tab(ix);
                             this.active_tab = this.active_tab.min(this.opened.len());
@@ -38022,7 +37347,11 @@ impl DaroApp {
     }
 
     /// 抽屉整体：页签条 + 内容。`value = None` 表示当前没选中单元格。
-    fn cell_viewer_panel(&self, value: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn cell_viewer_panel(
+        &self,
+        value: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.pal();
         let (bg, border, fg, muted) = (
             to_hsla(p.background),
@@ -38115,7 +37444,11 @@ impl DaroApp {
             .into_any_element()
     }
 
-    fn cell_viewer_body(&self, value: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn cell_viewer_body(
+        &self,
+        value: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.pal();
         let bg = to_hsla(p.background);
         let Some(value) = value else {
@@ -38189,49 +37522,54 @@ impl DaroApp {
         let shown = pretty.as_deref().unwrap_or(text);
         let lines: Vec<&str> = shown.split('\n').collect();
         let shown_lines = lines.len().min(CV_MAX_LINES);
-        let rows = lines[..shown_lines].iter().enumerate().map(|(ix, line)| {
-            h_flex()
-                .flex_none()
-                .h(px(CV_LINE_H))
-                .items_center()
-                .child(
-                    div()
-                        .w(px(CV_GUTTER_JSON))
-                        .h_full()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .pr(px(8.))
-                        .bg(gutter)
-                        .text_size(px(11.5))
-                        .text_color(subtle)
-                        .child(format!("{}", ix + 1)),
-                )
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .pl(px(8.))
-                        .whitespace_nowrap()
-                        .children(cell_value::json_spans(line).into_iter().map(|(text, tok)| {
-                            let color = match tok {
-                                cell_value::JsonTok::Key => key,
-                                cell_value::JsonTok::Str => string,
-                                cell_value::JsonTok::Num => number,
-                                cell_value::JsonTok::Literal => literal,
-                                cell_value::JsonTok::Punct => punct,
-                            };
-                            div()
-                                .text_size(px(12.5))
-                                .font_family("Consolas")
-                                .text_color(to_hsla(color))
-                                .child(text)
-                                .into_any_element()
-                        })),
-                )
-        });
+        let rows = lines[..shown_lines]
+            .iter()
+            .enumerate()
+            .map(|(ix, line)| {
+                h_flex()
+                    .flex_none()
+                    .h(px(CV_LINE_H))
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(CV_GUTTER_JSON))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .pr(px(8.))
+                            .bg(gutter)
+                            .text_size(px(11.5))
+                            .text_color(subtle)
+                            .child(format!("{}", ix + 1)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .pl(px(8.))
+                            .whitespace_nowrap()
+                            .children(cell_value::json_spans(line).into_iter().map(
+                                |(text, tok)| {
+                                    let color = match tok {
+                                        cell_value::JsonTok::Key => key,
+                                        cell_value::JsonTok::Str => string,
+                                        cell_value::JsonTok::Num => number,
+                                        cell_value::JsonTok::Literal => literal,
+                                        cell_value::JsonTok::Punct => punct,
+                                    };
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_family("Consolas")
+                                        .text_color(to_hsla(color))
+                                        .child(text)
+                                        .into_any_element()
+                                },
+                            )),
+                    )
+            });
         let mut lines_el = v_flex().flex_none().children(rows);
         if lines.len() > shown_lines {
             lines_el = lines_el.child(
@@ -38364,7 +37702,8 @@ impl DaroApp {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let name = format!("cell.{ext}");
                             let bytes = bytes.clone();
-                            let dialog = rfd::AsyncFileDialog::new().set_file_name(&name);
+                            let dialog =
+                                rfd::AsyncFileDialog::new().set_file_name(&name);
                             ui::save_file(window, dialog, cx, move |this, _window, cx, path| {
                                 if let Err(err) = std::fs::write(&path, &bytes) {
                                     prompt_dialog::open_notice(
@@ -38526,11 +37865,7 @@ impl DaroApp {
         // 视口宽同样优先用量到的滚动容器宽度（首帧为 0 时用窗口宽兜底）。
         let view_w = {
             let measured = t.scroll.bounds().size.width.as_f32();
-            if measured > 0. {
-                measured
-            } else {
-                self.viewport_w
-            }
+            if measured > 0. { measured } else { self.viewport_w }
         };
         // 列总宽超出视口才画横向滚动条；据此决定是否给网格底部留一条轨道，
         // 不留就会让滚动条盖住最后一行（窄表不需要留，避免底部平白空一条）。
@@ -38634,104 +37969,96 @@ impl DaroApp {
                 .test_support()
         };
 
-        let toolbar =
-            h_flex()
-                .h(px(T_TOOLBAR_H))
-                .flex_none()
-                .items_center()
-                .px(px(6.))
-                .gap(px(2.))
-                .bg(to_hsla(p.chrome))
-                .border_b_1()
-                .border_color(border)
-                .child(
-                    tbtn_ent(
-                        "profile",
-                        art::Glyph::Asset("TB_Table_Profile"),
-                        "表配置文件",
-                    )
+        let toolbar = h_flex()
+            .h(px(T_TOOLBAR_H))
+            .flex_none()
+            .items_center()
+            .px(px(6.))
+            .gap(px(2.))
+            .bg(to_hsla(p.chrome))
+            .border_b_1()
+            .border_color(border)
+            .child(
+                tbtn_ent("profile", art::Glyph::Asset("TB_Table_Profile"), "表配置文件")
                     .on_click(cx.listener(|this, _, _, cx| {
                         ent_coming_soon(this.dark, cx);
                     })),
+            )
+            .child(tsep())
+            .when(t.tx.is_none() && !self.tx_busy.contains(&t.rid), |s| {
+                s.child(
+                    tbtn("txn", art::Glyph::Txn, "开始事务", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.begin_transaction(cx))),
                 )
-                .child(tsep())
-                .when(t.tx.is_none() && !self.tx_busy.contains(&t.rid), |s| {
-                    s.child(
-                        tbtn("txn", art::Glyph::Txn, "开始事务", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.begin_transaction(cx))),
-                    )
-                })
-                .when(t.tx.is_some() || self.tx_busy.contains(&t.rid), |s| {
-                    let busy = self.tx_busy.contains(&t.rid);
-                    s.child(
-                        tbtn("commit", art::Glyph::Txn, "提交", !busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.commit_transaction(cx))),
-                    )
-                    .child(
-                        tbtn("rollback", art::Glyph::Txn, "回滚", !busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.rollback_transaction(cx))),
-                    )
-                })
-                .child(tsep())
-                .child(
-                    tbtn("edit", art::Glyph::CellEdit, "单元格编辑器", true)
-                        .when(self.cell_viewer.open, |s| s.bg(selection))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_cell_viewer(cx))),
-                )
-                .child(tsep())
-                .child(self.filter_bar_btn(t, cx))
-                .child(
-                    tbtn("cols", art::Glyph::Columns, "列", true)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_column_manager(cx))),
-                )
-                .child(tsep())
-                .child(
-                    tbtn("hist", art::Glyph::History, "历史", true)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_history(cx))),
+            })
+            .when(t.tx.is_some() || self.tx_busy.contains(&t.rid), |s| {
+                let busy = self.tx_busy.contains(&t.rid);
+                s.child(
+                    tbtn("commit", art::Glyph::Txn, "提交", !busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.commit_transaction(cx))),
                 )
                 .child(
-                    tbtn_ent("ai-fill", art::Glyph::AiTable, "AI 自动填充").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            ai_dialog::open_ai_fill(this.dark, cx);
-                        },
+                    tbtn("rollback", art::Glyph::Txn, "回滚", !busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.rollback_transaction(cx))),
+                )
+            })
+            .child(tsep())
+            .child(
+                tbtn("edit", art::Glyph::CellEdit, "单元格编辑器", true)
+                    .when(self.cell_viewer.open, |s| s.bg(selection))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_cell_viewer(cx))),
+            )
+            .child(tsep())
+            .child(self.filter_bar_btn(t, cx))
+            .child(
+                tbtn("cols", art::Glyph::Columns, "列", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_column_manager(cx))),
+            )
+            .child(tsep())
+            .child(
+            tbtn("hist", art::Glyph::History, "历史", true)
+                .on_click(cx.listener(|this, _, _, cx| this.open_history(cx))),
+        )
+            .child(
+                tbtn_ent("ai-fill", art::Glyph::AiTable, "AI 自动填充")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        ai_dialog::open_ai_fill(this.dark, cx);
+                    })),
+            )
+            .child(
+                tbtn_ent("analysis", art::Glyph::Asset("TB_Schema_Analysis"), "数据分析")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        ai_dialog::open_ai_fill(this.dark, cx);
+                    })),
+            )
+            .child(tsep())
+            .when(!is_view, |s| {
+                s.child(
+                    tbtn("import", art::Glyph::ImportWizard, "导入", true).on_click(cx.listener(
+                        |this, _, _, cx| this.open_data_import(cx),
                     )),
                 )
-                .child(
-                    tbtn_ent(
-                        "analysis",
-                        art::Glyph::Asset("TB_Schema_Analysis"),
-                        "数据分析",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        ent_coming_soon(this.dark, cx);
-                    })),
+            })
+            .child(
+                tbtn("export", art::Glyph::ExportWizard, "导出", true).on_click(cx.listener(
+                    |this, _, _, cx| this.open_export_result(cx),
+                )),
+            )
+            .when(!is_view, |s| {
+                s.child(
+                    tbtn_ent("gen", art::Glyph::Asset("TB_Data_Generation"), "数据生成")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            ent_coming_soon(this.dark, cx);
+                        })),
                 )
-                .child(tsep())
-                .when(!is_view, |s| {
-                    s.child(
-                        tbtn("import", art::Glyph::ImportWizard, "导入", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_data_import(cx))),
-                    )
-                })
                 .child(
-                    tbtn("export", art::Glyph::ExportWizard, "导出", true)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_export_result(cx))),
+                    tbtn_ent("mask", art::Glyph::Asset("TB_Data_Masking"), "数据脱敏")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            ent_coming_soon(this.dark, cx);
+                        })),
                 )
-                .when(!is_view, |s| {
-                    s.child(
-                        tbtn_ent("gen", art::Glyph::Asset("TB_Data_Generation"), "数据生成")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                ent_coming_soon(this.dark, cx);
-                            })),
-                    )
-                    .child(
-                        tbtn_ent("mask", art::Glyph::Asset("TB_Data_Masking"), "数据脱敏")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                ent_coming_soon(this.dark, cx);
-                            })),
-                    )
-                })
-                .child(div().flex_1());
+            })
+            .child(div().flex_1());
 
         // ── 表头：列名 + 类型同处一格（类型在列名下方），当前列整格浅蓝，
         // 底部 2px 强调条 ──
@@ -38766,30 +38093,69 @@ impl DaroApp {
                     .skip(first_col)
                     .take(last_col - first_col)
                     .map(|(dc, &cix)| {
-                        let col = &cols[cix];
-                        let width = disp_w[dc];
-                        let hovered = t.head_hover == Some(dc) || t.head_menu == Some(dc);
-                        let (sorted, asc) = match t.sort {
-                            Some((sc, a)) if sc == cix => (true, a),
-                            _ => (false, true),
+                let col = &cols[cix];
+                let width = disp_w[dc];
+                let hovered = t.head_hover == Some(dc) || t.head_menu == Some(dc);
+                let (sorted, asc) = match t.sort {
+                    Some((sc, a)) if sc == cix => (true, a),
+                    _ => (false, true),
+                };
+                // 应用筛选后：本列被筛到 → 漏斗；被排序 → 方向箭头（避开表头点击排序）
+                let applied = t.filter.applied.as_ref();
+                let col_filtered =
+                    applied.is_some_and(|a| a.model.crits().iter().any(|c| c.col == cix));
+                let col_sort = applied.and_then(|a| {
+                    a.sorts
+                        .iter()
+                        .find(|(sc, _)| *sc == cix)
+                        .map(|(_, a)| *a)
+                });
+                let cur = t.cell.1 == cix;
+                // 选区覆盖到的列头一起激活（浅蓝底 + 底部强调条），不只当前列
+                let in_sel_cols = t.sel.is_some_and(|s| {
+                    let (_, c0, _, c1) = s.rect();
+                    dc >= c0 && dc <= c1
+                });
+                v_flex()
+                    .id(rid(&format!("th/{cix}")))
+                    .w(px(width))
+                    .h_full()
+                    .flex_none()
+                    .relative()
+                    .border_r_1()
+                    .border_color(line)
+                    .cursor_pointer()
+                    // 按下先记「可能的重排」；没拖出阈值就在松开时按点击排序
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.grid_col_drag_begin(dc, ev.position.x.as_f32(), cx);
+                        }),
+                    )
+                    // 悬停态只记当前格：「…」按钮跟它走
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let Some(tab) = this.active_data_tab_mut() else {
+                            return;
                         };
-                        // 应用筛选后：本列被筛到 → 漏斗；被排序 → 方向箭头（避开表头点击排序）
-                        let applied = t.filter.applied.as_ref();
-                        let col_filtered =
-                            applied.is_some_and(|a| a.model.crits().iter().any(|c| c.col == cix));
-                        let col_sort = applied.and_then(|a| {
-                            a.sorts.iter().find(|(sc, _)| *sc == cix).map(|(_, a)| *a)
-                        });
-                        let cur = t.cell.1 == cix;
-                        // 选区覆盖到的列头一起激活（浅蓝底 + 底部强调条），不只当前列
-                        let in_sel_cols = t.sel.is_some_and(|s| {
-                            let (_, c0, _, c1) = s.rect();
-                            dc >= c0 && dc <= c1
-                        });
-                        v_flex()
-                            .id(rid(&format!("th/{cix}")))
-                            .w(px(width))
-                            .h_full()
+                        let next = if *hovered { Some(dc) } else { None };
+                        // 移入相邻列时 leave 可能晚于 enter 到达：别把新列的悬停清掉
+                        if next.is_none() && tab.head_hover != Some(dc) {
+                            return;
+                        }
+                        // 菜单开着时浮层会抢悬停发 leave：按钮收了菜单就跟着没
+                        if next.is_none() && tab.head_menu == Some(dc) {
+                            return;
+                        }
+                        if tab.head_hover == next {
+                            return;
+                        }
+                        tab.head_hover = next;
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .h(px(T_HEAD_NAME_H))
+                            .w_full()
                             .flex_none()
                             .px(px(7.))
                             .gap(px(3.))
@@ -38945,271 +38311,61 @@ impl DaroApp {
                             })
                             .border_b_1()
                             .border_color(line)
-                            .cursor_pointer()
-                            // 按下先记「可能的重排」；没拖出阈值就在松开时按点击排序
+                            .child(ty_icon(
+                                col.numeric,
+                                col.ty == "bool",
+                                ty_fg,
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(ty_fg)
+                                    .child(col.ty.clone()),
+                            ),
+                        )
+                    })
+                    .when(cur || in_sel_cols, |s| {
+                        // 强调条压住类型行底边，不额外占高度：否则表头比类型行
+                        // 底边高 2px，行首槽的底边线会跟着掉下来，看起来错位
+                        s.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(2.))
+                                .bg(to_hsla(accent)),
+                        )
+                    })
+                    // 右缘 5px 是列宽拖拽把手；stop_propagation 防止同一次按下
+                    // 又起一个列头重排
+                    .child(
+                        div()
+                            .id(rid(&format!("colresize/{cix}")))
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(5.))
+                            .cursor_col_resize()
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    this.grid_col_drag_begin(dc, ev.position.x.as_f32(), cx);
+                                    cx.stop_propagation();
+                                    this.grid_col_resize_begin(
+                                        cix,
+                                        ev.position.x.as_f32(),
+                                        width,
+                                        cx,
+                                    );
                                 }),
                             )
-                            // 悬停态只记当前格：「…」按钮跟它走
-                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                let Some(tab) = this.active_data_tab_mut() else {
-                                    return;
-                                };
-                                let next = if *hovered { Some(dc) } else { None };
-                                // 移入相邻列时 leave 可能晚于 enter 到达：别把新列的悬停清掉
-                                if next.is_none() && tab.head_hover != Some(dc) {
-                                    return;
-                                }
-                                // 菜单开着时浮层会抢悬停发 leave：按钮收了菜单就跟着没
-                                if next.is_none() && tab.head_menu == Some(dc) {
-                                    return;
-                                }
-                                if tab.head_hover == next {
-                                    return;
-                                }
-                                tab.head_hover = next;
-                                cx.notify();
-                            }))
-                            .child(
-                                h_flex()
-                                    .h(px(T_HEAD_NAME_H))
-                                    .w_full()
-                                    .flex_none()
-                                    .px(px(7.))
-                                    .gap(px(3.))
-                                    .items_center()
-                                    .bg(if cur {
-                                        head_cur
-                                    } else if in_sel_cols {
-                                        head_sel
-                                    } else {
-                                        paper
-                                    })
-                                    // 视图没有类型行，底边由它自己画；表 / 函数的底边
-                                    // 交给下面的类型行，两行合成一格，中间不留分隔线
-                                    .when(is_view, |s| s.border_b_1().border_color(line))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .font_semibold()
-                                            .text_color(fg)
-                                            .child(col.name.clone()),
-                                    )
-                                    .when(sorted, |s| {
-                                        s.child(div().flex_none().child(art::icon(
-                                            art::Glyph::Asset(if asc {
-                                                "OV_ASCENDING"
-                                            } else {
-                                                "OV_DESCENDING"
-                                            }),
-                                            11.,
-                                            to_hsla(accent),
-                                        )))
-                                    })
-                                    .when(col_sort.is_some() && !sorted, |s| {
-                                        let a2 = col_sort.unwrap();
-                                        s.child(div().flex_none().child(art::icon(
-                                            art::Glyph::Asset(if a2 {
-                                                "OV_ASCENDING"
-                                            } else {
-                                                "OV_DESCENDING"
-                                            }),
-                                            11.,
-                                            to_hsla(accent),
-                                        )))
-                                    })
-                                    .when(col_filtered, |s| {
-                                        s.child(div().flex_none().child(art::icon(
-                                            art::Glyph::FilterSort,
-                                            10.,
-                                            to_hsla(accent),
-                                        )))
-                                    })
-                                    // 悬停列的右缘「…」：排序 / 筛选快捷菜单（参考界面同款）
-                                    .when(hovered, |s| {
-                                        let me = me.clone();
-                                        let me_open = me.clone();
-                                        s.child(
-                                            div()
-                                                .id(rid(&format!("thmenu/{cix}")))
-                                                .flex_none()
-                                                .test_support()
-                                                .child(
-                                                    Button::new(rid(&format!("thmenubtn/{cix}")))
-                                                        .ghost()
-                                                        .with_size(
-                                                            gpui_kit::component::Size::XSmall,
-                                                        )
-                                                        .flex_none()
-                                                        .h(px(16.))
-                                                        .px(px(1.))
-                                                        .child(
-                                                            Icon::new(ZedIcon::Ellipsis)
-                                                                .with_size(px(12.))
-                                                                .text_color(to_hsla(accent)),
-                                                        )
-                                                        .dropdown_menu(move |menu, _window, _cx| {
-                                                            menu.item(grid_action_item_id(
-                                                                &me,
-                                                                "升序排序",
-                                                                true,
-                                                                Some(rid(&format!(
-                                                                    "thmi/{cix}/asc"
-                                                                ))),
-                                                                move |app, cx| {
-                                                                    app.grid_menu_sort(
-                                                                        cix,
-                                                                        Some(true),
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .item(grid_action_item_id(
-                                                                &me,
-                                                                "降序排序",
-                                                                true,
-                                                                Some(rid(&format!(
-                                                                    "thmi/{cix}/desc"
-                                                                ))),
-                                                                move |app, cx| {
-                                                                    app.grid_menu_sort(
-                                                                        cix,
-                                                                        Some(false),
-                                                                        cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .item(grid_action_item_id(
-                                                                &me,
-                                                                "移除所有排序",
-                                                                true,
-                                                                Some(rid(&format!(
-                                                                    "thmi/{cix}/nosort"
-                                                                ))),
-                                                                move |app, cx| {
-                                                                    app.grid_menu_sort(
-                                                                        cix, None, cx,
-                                                                    )
-                                                                },
-                                                            ))
-                                                            .separator()
-                                                            .item(grid_action_item_id(
-                                                                &me,
-                                                                "添加筛选",
-                                                                true,
-                                                                Some(rid(&format!(
-                                                                    "thmi/{cix}/filter"
-                                                                ))),
-                                                                move |app, cx| {
-                                                                    if let Some(tab) =
-                                                                        app.active_data_tab_mut()
-                                                                    {
-                                                                        tab.filter.open = true;
-                                                                    }
-                                                                    app.filter_add_crit(cix, cx);
-                                                                },
-                                                            ))
-                                                        })
-                                                        .on_open_change({
-                                                            move |open, _window, cx| {
-                                                                let next = if *open {
-                                                                    Some(dc)
-                                                                } else {
-                                                                    None
-                                                                };
-                                                                me_open.update(cx, |this, cx| {
-                                                                    let Some(tab) =
-                                                                        this.active_data_tab_mut()
-                                                                    else {
-                                                                        return;
-                                                                    };
-                                                                    if tab.head_menu == next {
-                                                                        return;
-                                                                    }
-                                                                    tab.head_menu = next;
-                                                                    cx.notify();
-                                                                });
-                                                            }
-                                                        }),
-                                                ),
-                                        )
-                                    }),
-                            )
-                            .when(!is_view, |s| {
-                                s.child(
-                                    h_flex()
-                                        .h(px(T_HEAD_TYPE_H))
-                                        .w_full()
-                                        .flex_none()
-                                        .px(px(7.))
-                                        .gap(px(3.))
-                                        .items_center()
-                                        .bg(if cur {
-                                            head_cur
-                                        } else if in_sel_cols {
-                                            head_sel
-                                        } else {
-                                            paper
-                                        })
-                                        .border_b_1()
-                                        .border_color(line)
-                                        .child(ty_icon(col.numeric, col.ty == "bool", ty_fg))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(px(10.5))
-                                                .text_color(ty_fg)
-                                                .child(col.ty.clone()),
-                                        ),
-                                )
-                            })
-                            .when(cur || in_sel_cols, |s| {
-                                // 强调条压住类型行底边，不额外占高度：否则表头比类型行
-                                // 底边高 2px，行首槽的底边线会跟着掉下来，看起来错位
-                                s.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .bottom_0()
-                                        .h(px(2.))
-                                        .bg(to_hsla(accent)),
-                                )
-                            })
-                            // 右缘 5px 是列宽拖拽把手；stop_propagation 防止同一次按下
-                            // 又起一个列头重排
-                            .child(
-                                div()
-                                    .id(rid(&format!("colresize/{cix}")))
-                                    .absolute()
-                                    .right_0()
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(5.))
-                                    .cursor_col_resize()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.grid_col_resize_begin(
-                                                cix,
-                                                ev.position.x.as_f32(),
-                                                width,
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                    .test_support(),
-                            )
-                            .test_support()
-                    }),
+                            .test_support(),
+                    )
+                    .test_support()
+                })
             )
             .when(col_pad_r > 0., |s| {
                 s.child(div().w(px(col_pad_r)).h_full().flex_none())
@@ -39270,18 +38426,15 @@ impl DaroApp {
                                 }),
                             )
                             // 从行首槽按住划出去：整行选区跟着扩
-                            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                                if ev.dragging() {
-                                    this.grid_row_hover(disp, cx);
-                                }
-                            }))
+                            .on_mouse_move(cx.listener(
+                                move |this, ev: &MouseMoveEvent, _, cx| {
+                                    if ev.dragging() {
+                                        this.grid_row_hover(disp, cx);
+                                    }
+                                },
+                            ))
                             .child(if selected {
-                                div()
-                                    .w(px(3.))
-                                    .h_full()
-                                    .flex_none()
-                                    .bg(to_hsla(accent))
-                                    .into_any_element()
+                                div().w(px(3.)).h_full().flex_none().bg(to_hsla(accent)).into_any_element()
                             } else if is_new {
                                 // 新增未应用的行：行首一个小「*」，应用后消失
                                 div()
@@ -39304,145 +38457,126 @@ impl DaroApp {
                             .skip(first_col)
                             .take(last_col - first_col)
                             .map(|(dc, &cix)| {
-                                let width = disp_w[dc];
-                                let current = t.cell == (disp, cix);
-                                let in_sel = t.sel.is_some_and(|s| s.contains(disp, dc));
-                                let editing = self
+                        let width = disp_w[dc];
+                        let current = t.cell == (disp, cix);
+                        let in_sel = t.sel.is_some_and(|s| s.contains(disp, dc));
+                        let editing = self
+                            .cell_editing
+                            .as_ref()
+                            .is_some_and(|e| e.at == (disp, cix));
+                        let value = if disp < order.len() {
+                            t.data
+                                .get(order[disp])
+                                .and_then(|r| r.get(cix))
+                                .cloned()
+                                .unwrap_or_default()
+                        } else {
+                            t.inserted
+                                .get(disp - order.len())
+                                .and_then(|r| r.get(cix))
+                                .cloned()
+                                .unwrap_or_default()
+                        };
+                        // 待新增行的空格继续显示「(N/A)」：编辑其中一格后，
+                        // 其余列不该从占位提示突然变成空白
+                        let na = is_new && value.is_empty();
+                        // 改过的格铺淡琥珀：与基线按行身份对齐后逐格比。
+                        // 新增行整体已是淡绿，不再叠琥珀
+                        let changed = !is_new
+                            && base_of
+                                .get(order[disp])
+                                .copied()
+                                .flatten()
+                                .is_some_and(|bi| {
+                                    t.baseline.get(bi).and_then(|b| b.get(cix))
+                                        != t.data.get(order[disp]).and_then(|r| r.get(cix))
+                                });
+                        div()
+                            .id(rid(&format!("cell/{disp}/{cix}")))
+                            .w(px(width))
+                            .h_full()
+                            .flex_none()
+                            .px(px(7.))
+                            .flex()
+                            .items_center()
+                            .border_r_1()
+                            .border_color(line)
+                            .cursor_pointer()
+                            // 按下即起选区；shift 从原锚点扩到这一格
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    if editing {
+                                        cx.stop_propagation();
+                                        return;
+                                    }
+                                    this.grid_cell_press(
+                                        disp,
+                                        dc,
+                                        cix,
+                                        ev.modifiers.shift,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            // 右键先把当前格挪过来，外层再按这一格开应用菜单
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    if !editing {
+                                        this.grid_cell_right_press(
+                                            disp,
+                                            dc,
+                                            cix,
+                                            ev.modifiers.shift,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                            )
+                            // 按住左键划过：拖选
+                            .on_mouse_move(cx.listener(
+                                move |this, ev: &MouseMoveEvent, _, cx| {
+                                    if ev.dragging() {
+                                        this.grid_cell_hover(disp, dc, cx);
+                                    }
+                                },
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                // 双击 = 就地编辑。判定按「同一格 + 系统双击
+                                // 时间」：不能直接用平台的 click_count，它按
+                                // 屏幕坐标跨控件累计 —— 双击对象列表开表后，
+                                // 在网格同一位置单击一下会继承连击数，编辑器
+                                // 未双击就被弹出来。
+                                if this.is_cell_double_click((disp, cix)) {
+                                    this.start_cell_edit(disp, cix, window, cx);
+                                }
+                                cx.notify();
+                            }))
+                            .test_support()
+                            // 编辑态：白底 + accent 边框包住整格，输入文字与
+                            // 单元格文字同字号同留白（Input 内边距为 0）
+                            .when(editing, |s| {
+                                let input = self
                                     .cell_editing
                                     .as_ref()
-                                    .is_some_and(|e| e.at == (disp, cix));
-                                let value = if disp < order.len() {
-                                    t.data
-                                        .get(order[disp])
-                                        .and_then(|r| r.get(cix))
-                                        .cloned()
-                                        .unwrap_or_default()
-                                } else {
-                                    t.inserted
-                                        .get(disp - order.len())
-                                        .and_then(|r| r.get(cix))
-                                        .cloned()
-                                        .unwrap_or_default()
-                                };
-                                // 待新增行的空格继续显示「(N/A)」：编辑其中一格后，
-                                // 其余列不该从占位提示突然变成空白
-                                let na = is_new && value.is_empty();
-                                // 改过的格铺淡琥珀：与基线按行身份对齐后逐格比。
-                                // 新增行整体已是淡绿，不再叠琥珀
-                                let changed = !is_new
-                                    && base_of.get(order[disp]).copied().flatten().is_some_and(
-                                        |bi| {
-                                            t.baseline.get(bi).and_then(|b| b.get(cix))
-                                                != t.data.get(order[disp]).and_then(|r| r.get(cix))
-                                        },
-                                    );
-                                div()
-                                    .id(rid(&format!("cell/{disp}/{cix}")))
-                                    .w(px(width))
-                                    .h_full()
-                                    .flex_none()
-                                    .px(px(7.))
-                                    .flex()
-                                    .items_center()
-                                    .border_r_1()
-                                    .border_color(line)
-                                    .cursor_pointer()
-                                    // 按下即起选区；shift 从原锚点扩到这一格
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            if editing {
-                                                cx.stop_propagation();
-                                                return;
-                                            }
-                                            this.grid_cell_press(
-                                                disp,
-                                                dc,
-                                                cix,
-                                                ev.modifiers.shift,
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                    // 右键先把当前格挪过来，外层再按这一格开应用菜单
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            if !editing {
-                                                this.grid_cell_right_press(
-                                                    disp,
-                                                    dc,
-                                                    cix,
-                                                    ev.modifiers.shift,
-                                                    cx,
-                                                );
-                                            }
-                                        }),
-                                    )
-                                    // 按住左键划过：拖选
-                                    .on_mouse_move(cx.listener(
-                                        move |this, ev: &MouseMoveEvent, _, cx| {
-                                            if ev.dragging() {
-                                                this.grid_cell_hover(disp, dc, cx);
-                                            }
-                                        },
-                                    ))
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            // 双击 = 就地编辑。判定按「同一格 + 系统双击
-                                            // 时间」：不能直接用平台的 click_count，它按
-                                            // 屏幕坐标跨控件累计 —— 双击对象列表开表后，
-                                            // 在网格同一位置单击一下会继承连击数，编辑器
-                                            // 未双击就被弹出来。
-                                            if this.is_cell_double_click((disp, cix)) {
-                                                this.start_cell_edit(disp, cix, window, cx);
-                                            }
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .test_support()
-                                    // 编辑态：白底 + accent 边框包住整格，输入文字与
-                                    // 单元格文字同字号同留白（Input 内边距为 0）
-                                    .when(editing, |s| {
-                                        let input = self
-                                            .cell_editing
-                                            .as_ref()
-                                            .map(|e| e.input.clone())
-                                            .unwrap();
-                                        let me = cx.entity().downgrade();
-                                        s.bg(bg).border_1().border_color(to_hsla(accent)).child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .context_menu({
-                                                    let input = input.clone();
-                                                    let me = me.clone();
-                                                    move |menu, window, cx| {
-                                                        cell_text_menu(
-                                                            menu,
-                                                            window,
-                                                            cx,
-                                                            &input,
-                                                            me.clone(),
-                                                        )
-                                                    }
-                                                })
-                                                .child(
-                                                    Input::new(&input)
-                                                        .h(px(T_ROW_H - 4.))
-                                                        .appearance(false)
-                                                        .bordered(false)
-                                                        // 右键交给外层应用菜单，原生菜单不弹
-                                                        .context_menu(|menu, _, _| menu)
-                                                        .text_size(px(12.)),
-                                                ),
-                                        )
-                                    })
-                                    .when(!editing, |s| {
-                                        // 选区块实心中蓝 + 白字，当前格再压成深蓝反白
-                                        s.when(changed && !in_sel && !current, |s| s.bg(dirty_cell))
-                                            .when(in_sel && !current, |s| s.bg(sel_cell))
-                                            .when(current, move |s| s.bg(cur_cell))
+                                    .map(|e| e.input.clone())
+                                    .unwrap();
+                                let me = cx.entity().downgrade();
+                                s.bg(bg)
+                                    .border_1()
+                                    .border_color(to_hsla(accent))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .context_menu({
+                                                let input = input.clone();
+                                                let me = me.clone();
+                                                move |menu, window, cx| {
+                                                    cell_text_menu(menu, window, cx, &input, me.clone())
+                                                }
+                                            })
                                             .child(
                                                 Input::new(&input)
                                                     .h(px(T_ROW_H - 4.))
@@ -39484,13 +38618,9 @@ impl DaroApp {
                     .when(col_pad_r > 0., |s| {
                         s.child(div().w(px(col_pad_r)).h_full().flex_none())
                     })
-            }))
+                }))
             .when(last_row < local_rows, |s| {
-                s.child(
-                    div()
-                        .flex_none()
-                        .h(px((local_rows - last_row) as f32 * T_ROW_H)),
-                )
+                s.child(div().flex_none().h(px((local_rows - last_row) as f32 * T_ROW_H)))
             })
             // 空表占位行：没有数据也画一行灰色「(N/A)」，行首槽与当前格按
             // 选中样式铺色，参考界面同款。占位行可直接点选；双击某格 =
@@ -39539,7 +38669,11 @@ impl DaroApp {
                                     }))
                                     .test_support()
                                     .child(
-                                        div().w(px(3.)).h_full().flex_none().bg(to_hsla(accent)),
+                                        div()
+                                            .w(px(3.))
+                                            .h_full()
+                                            .flex_none()
+                                            .bg(to_hsla(accent)),
                                     ),
                             )
                             .when(col_pad_l > 0., |s| {
@@ -39552,77 +38686,69 @@ impl DaroApp {
                                     .skip(first_col)
                                     .take(last_col - first_col)
                                     .map(|(dc, &cix)| {
-                                        let width = disp_w[dc];
-                                        let current = t.cell == (0, cix);
-                                        let in_sel = t.sel.is_some_and(|s| s.contains(0, dc));
+                                let width = disp_w[dc];
+                                let current = t.cell == (0, cix);
+                                let in_sel = t.sel.is_some_and(|s| s.contains(0, dc));
+                                div()
+                                    .id(rid(&format!("emptycell/{cix}")))
+                                    .w(px(width))
+                                    .h_full()
+                                    .flex_none()
+                                    .px(px(7.))
+                                    .flex()
+                                    .items_center()
+                                    .border_r_1()
+                                    .border_color(line)
+                                    .cursor_pointer()
+                                    .when(in_sel && !current, move |s| s.bg(sel_cell))
+                                    .when(current, move |s| s.bg(cur_cell))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            this.grid_placeholder_press(
+                                                dc,
+                                                cix,
+                                                ev.modifiers.shift,
+                                                true,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            this.grid_placeholder_press(
+                                                dc,
+                                                cix,
+                                                ev.modifiers.shift,
+                                                false,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    // 按住左键划过其余占位格：选区焦点跟手
+                                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                        this.grid_cell_hover(0, dc, cx);
+                                    }))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                        // 同真数据格：同格 + 系统双击时间
+                                        if this.is_cell_double_click((0, cix)) {
+                                            this.start_placeholder_edit(dc, cix, window, cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .test_support()
+                                    .child(
                                         div()
-                                            .id(rid(&format!("emptycell/{cix}")))
-                                            .w(px(width))
-                                            .h_full()
-                                            .flex_none()
-                                            .px(px(7.))
-                                            .flex()
-                                            .items_center()
-                                            .border_r_1()
-                                            .border_color(line)
-                                            .cursor_pointer()
-                                            .when(in_sel && !current, move |s| s.bg(sel_cell))
-                                            .when(current, move |s| s.bg(cur_cell))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(
-                                                    move |this, ev: &MouseDownEvent, _, cx| {
-                                                        this.grid_placeholder_press(
-                                                            dc,
-                                                            cix,
-                                                            ev.modifiers.shift,
-                                                            true,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ),
-                                            )
-                                            .on_mouse_down(
-                                                MouseButton::Right,
-                                                cx.listener(
-                                                    move |this, ev: &MouseDownEvent, _, cx| {
-                                                        this.grid_placeholder_press(
-                                                            dc,
-                                                            cix,
-                                                            ev.modifiers.shift,
-                                                            false,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ),
-                                            )
-                                            // 按住左键划过其余占位格：选区焦点跟手
-                                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                                this.grid_cell_hover(0, dc, cx);
-                                            }))
-                                            .on_click(cx.listener(
-                                                move |this, _: &ClickEvent, window, cx| {
-                                                    // 同真数据格：同格 + 系统双击时间
-                                                    if this.is_cell_double_click((0, cix)) {
-                                                        this.start_placeholder_edit(
-                                                            dc, cix, window, cx,
-                                                        );
-                                                    }
-                                                    cx.notify();
-                                                },
-                                            ))
-                                            .test_support()
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(if current || in_sel {
-                                                        to_hsla(0xffffff)
-                                                    } else {
-                                                        subtle
-                                                    })
-                                                    .child("(N/A)"),
-                                            )
-                                    }),
+                                            .text_size(px(12.))
+                                            .text_color(if current || in_sel {
+                                                to_hsla(0xffffff)
+                                            } else {
+                                                subtle
+                                            })
+                                            .child("(N/A)"),
+                                    )
+                                })
                             )
                             .when(col_pad_r > 0., |s| {
                                 s.child(div().w(px(col_pad_r)).h_full().flex_none())
@@ -39678,11 +38804,13 @@ impl DaroApp {
                     .justify_center()
                     .rounded(px(2.))
                     .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
-                    .child(Icon::new(glyph).with_size(px(13.)).text_color(if enabled {
-                        muted
-                    } else {
-                        subtle
-                    }))
+                    .child(
+                        Icon::new(glyph).with_size(px(13.)).text_color(if enabled {
+                            muted
+                        } else {
+                            subtle
+                        }),
+                    )
                     .test_support()
             };
             let nav_btn = |id: &'static str,
@@ -39716,7 +38844,9 @@ impl DaroApp {
                                 } else {
                                     this.grid_page_to(page_target, cx);
                                 }
-                            } else if let Some(tab) = this.opened.get_mut(this.active_tab - 1) {
+                            } else if let Some(tab) =
+                                this.opened.get_mut(this.active_tab - 1)
+                            {
                                 tab.cell = (target, tab.cell.1);
                                 cx.notify();
                             }
@@ -39730,8 +38860,7 @@ impl DaroApp {
                     .test_support()
             };
             let tab_k: TabIdent = (t.conn_name.clone(), t.db, t.schema, t.cat, t.obj);
-            // Access 只读：增 / 删 / 应用按钮置灰（右键菜单另有入口，方法内也拦）
-            // MongoDB 已可写：按 _id 改值 / 增删行
+            // MongoDB 只读：增 / 删 / 应用按钮置灰（右键菜单另有入口，方法内也拦）
             let read_only = self.tab_read_only(t);
             // 导航条的「停止」和加载卡片上是同一个动作：只有「还能停」的取数在跑时
             // 才亮——写回后的重取不给停，按过停止之后也不再亮
@@ -39778,14 +38907,14 @@ impl DaroApp {
                     .text_size(px(11.5))
                     .text_color(if t.limit_on { fg } else { subtle })
                     .when(t.limit_on, |s| {
-                        s.cursor_pointer()
-                            .hover(move |s| s.bg(hover))
-                            .on_click(cx.listener({
+                        s.cursor_pointer().hover(move |s| s.bg(hover)).on_click(
+                            cx.listener({
                                 let k = tab_k.clone();
                                 move |this, _, window, cx| {
                                     this.start_limit_edit(k.clone(), window, cx)
                                 }
-                            }))
+                            }),
+                        )
                     })
                     .child(format!("{}", t.limit_size))
                     .test_support()
@@ -39795,24 +38924,22 @@ impl DaroApp {
             let limit_panel = h_flex()
                 .gap(px(6.))
                 .items_center()
-                .child(
-                    div().id("nav/limit").test_support().child(
-                        Checkbox::new("nav/limit-chk")
-                            .with_size(gpui_kit::component::Size::Small)
-                            .checked(t.limit_on)
-                            .label("限制记录")
-                            .on_click({
-                                let me = cx.entity();
-                                let k = tab_k.clone();
-                                move |checked, _, app| {
-                                    let k = k.clone();
-                                    me.update(app, |this, cx| {
-                                        this.set_record_limit(k, *checked, cx)
-                                    });
-                                }
-                            }),
-                    ),
-                )
+                .child(div().id("nav/limit").test_support().child(
+                    Checkbox::new("nav/limit-chk")
+                        .with_size(gpui_kit::component::Size::Small)
+                        .checked(t.limit_on)
+                        .label("限制记录")
+                        .on_click({
+                            let me = cx.entity();
+                            let k = tab_k.clone();
+                            move |checked, _, app| {
+                                let k = k.clone();
+                                me.update(app, |this, cx| {
+                                    this.set_record_limit(k, *checked, cx)
+                                });
+                            }
+                        }),
+                ))
                 .child(limit_box)
                 .child(
                     div()
@@ -39904,15 +39031,7 @@ impl DaroApp {
                     })),
                 )
                 .child(div().flex_1())
-                .child(nav_btn(
-                    "first",
-                    ZedIcon::SkipBack,
-                    page > 0,
-                    0,
-                    0,
-                    false,
-                    cx,
-                ))
+                .child(nav_btn("first", ZedIcon::SkipBack, page > 0, 0, 0, false, cx))
                 .child(nav_btn(
                     "prev",
                     ZedIcon::ChevronLeft,
@@ -39989,15 +39108,16 @@ impl DaroApp {
                                 .items_center()
                                 .gap(px(8.))
                                 .child(loading_spinner())
-                                .child(div().text_size(px(13.)).text_color(fg).child(format!(
-                                    "{} ({:.1}s)",
-                                    if l.counting {
-                                        "正在统计总行数"
-                                    } else {
-                                        "正在获取"
-                                    },
-                                    l.started.elapsed().as_secs_f32()
-                                ))),
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(fg)
+                                        .child(format!(
+                                            "{} ({:.1}s)",
+                                            if l.counting { "正在统计总行数" } else { "正在获取" },
+                                            l.started.elapsed().as_secs_f32()
+                                        )),
+                                ),
                         )
                         .when(!l.counting, |s| {
                             s.child(
@@ -40005,7 +39125,10 @@ impl DaroApp {
                                     .items_center()
                                     .gap(px(10.))
                                     .child(
-                                        div().text_size(px(13.)).text_color(fg).child("获取记录:"),
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(fg)
+                                            .child("获取记录:"),
                                     )
                                     .child(div().flex_1())
                                     .child(
@@ -40021,11 +39144,9 @@ impl DaroApp {
                                                 "table-load-stop",
                                                 if stopping { "停止中…" } else { "停止" },
                                             )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.grid_stop_load(ident.clone(), cx);
-                                                }),
-                                            ),
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.grid_stop_load(ident.clone(), cx);
+                                            })),
                                         )
                                     }),
                             )
@@ -40169,7 +39290,7 @@ impl DaroApp {
         if tab.cat != 0 {
             return self.view_or_function_designer(tab, cx);
         }
-
+        
         let p = self.pal();
         let (bg, border, soft, fg, muted, subtle, accent, selection) = (
             to_hsla(p.background),
@@ -40221,7 +39342,8 @@ impl DaroApp {
         let can_save = dirty && invalid.is_none();
         let sel = Self::design_sel(ds);
         // 主键序号 = 该列在 pk 集合里的次序（1 起），与 PRIMARY KEY 列序一致
-        let pk_ord = |r: usize| ds.cols.iter().take(r + 1).filter(|c| c.pk).count();
+        let pk_ord =
+            |r: usize| ds.cols.iter().take(r + 1).filter(|c| c.pk).count();
 
         // 工具栏按钮：图标 + 文字（参考界面是「保存 | 添加字段 删除字段 | 主键 ▾」）
         let tbtn = |id: &'static str,
@@ -40272,7 +39394,12 @@ impl DaroApp {
                     )
                 })
                 .when(ds.saving, |s| {
-                    s.child(div().text_size(px(12.)).text_color(muted).child("保存中…"))
+                    s.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child("保存中…"),
+                    )
                 })
                 .when_some(ds.note.clone(), |s, note| {
                     let color = if note.starts_with("保存失败") {
@@ -40319,8 +39446,7 @@ impl DaroApp {
                 .child(div().flex_none().child(gicon(art::Glyph::AskAi)))
                 .child(div().text_size(px(12.)).text_color(fg).child("询问 AI"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let dark = this.dark;
-                    ai_dialog::open_ai_chat(dark, "SQL".to_string(), String::new(), cx);
+                    ai_dialog::open_ai_chat(this.dark, "SQL".to_string(), String::new(), cx);
                 }))
                 .test_support()
         };
@@ -40328,458 +39454,385 @@ impl DaroApp {
         // 工具栏按子页分流：参考界面「索引」页是「保存 | 添加索引 删除索引」，
         // 「外键」页是「保存 | 添加外键 删除外键」，字段页是
         // 「保存 | 添加字段 删除字段 | 主键 ▾」。AI 项按用户要求不放。
-        let toolbar =
-            if ds.sub == 2 {
-                h_flex()
-                    .h(px(D_TOOLBAR_H))
-                    .flex_none()
-                    .items_center()
-                    .px(px(4.))
-                    .bg(to_hsla(p.chrome))
-                    .border_b_1()
-                    .border_color(soft)
-                    .child(
-                        tbtn(
-                            "dsave",
-                            gicon(art::Glyph::SaveFile),
-                            "保存",
-                            false,
-                            can_save,
-                        )
+        let toolbar = if ds.sub == 2 {
+            h_flex()
+                .h(px(D_TOOLBAR_H))
+                .flex_none()
+                .items_center()
+                .px(px(4.))
+                .bg(to_hsla(p.chrome))
+                .border_b_1()
+                .border_color(soft)
+                .child(
+                    tbtn("dsave", gicon(art::Glyph::SaveFile), "保存", false, can_save)
                         .when(can_save, |s| {
                             s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
                         })
                         .test_support(),
+                )
+                .child(tsep())
+                .child(
+                    tbtn(
+                        "dfk-add",
+                        gicon(art::Glyph::Asset("TB_New")),
+                        "添加外键",
+                        false,
+                        true,
                     )
-                    .child(tsep())
-                    .child(
-                        tbtn(
-                            "dfk-add",
-                            gicon(art::Glyph::Asset("TB_New")),
-                            "添加外键",
-                            false,
-                            true,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.design_add_fk(did, window, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.design_add_fk(did, window, cx)
+                    }))
+                    .test_support(),
+                )
+                .child(
+                    tbtn(
+                        "dfk-del",
+                        gicon(art::Glyph::Asset("TB_Delete")),
+                        "删除外键",
+                        false,
+                        !ds.fks.is_empty(),
+                    )
+                    .when(!ds.fks.is_empty(), |s| {
+                        s.on_click(cx.listener(move |this, _, window, cx| {
+                            let row = this
+                                .opened
+                                .iter()
+                                .find(|t| t.did == did)
+                                .and_then(|t| t.dstate.as_ref())
+                                .map(Self::design_fk_sel)
+                                .unwrap_or(0);
+                            this.design_remove_fk(did, row, window, cx)
                         }))
-                        .test_support(),
-                    )
-                    .child(
-                        tbtn(
-                            "dfk-del",
-                            gicon(art::Glyph::Asset("TB_Delete")),
-                            "删除外键",
-                            false,
-                            !ds.fks.is_empty(),
-                        )
-                        .when(!ds.fks.is_empty(), |s| {
-                            s.on_click(cx.listener(move |this, _, window, cx| {
-                                let row = this
-                                    .opened
-                                    .iter()
-                                    .find(|t| t.did == did)
-                                    .and_then(|t| t.dstate.as_ref())
-                                    .map(Self::design_fk_sel)
-                                    .unwrap_or(0);
-                                this.design_remove_fk(did, row, window, cx)
-                            }))
-                        })
-                        .test_support(),
-                    )
-                    .child(tsep())
-                    .child(ai_ent(cx))
-                    .child(toolbar_tail())
-            } else if ds.sub == 3 {
-                h_flex()
-                    .h(px(D_TOOLBAR_H))
-                    .flex_none()
-                    .items_center()
-                    .px(px(4.))
-                    .bg(to_hsla(p.chrome))
-                    .border_b_1()
-                    .border_color(soft)
-                    .child(
-                        tbtn(
-                            "dsave",
-                            gicon(art::Glyph::SaveFile),
-                            "保存",
-                            false,
-                            can_save,
-                        )
+                    })
+                    .test_support(),
+                )
+                .child(tsep())
+                .child(ai_ent(cx))
+                .child(toolbar_tail())
+        } else if ds.sub == 3 {
+            h_flex()
+                .h(px(D_TOOLBAR_H))
+                .flex_none()
+                .items_center()
+                .px(px(4.))
+                .bg(to_hsla(p.chrome))
+                .border_b_1()
+                .border_color(soft)
+                .child(
+                    tbtn("dsave", gicon(art::Glyph::SaveFile), "保存", false, can_save)
                         .when(can_save, |s| {
                             s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
                         })
                         .test_support(),
+                )
+                .child(tsep())
+                .child(
+                    tbtn(
+                        "dun-add",
+                        gicon(art::Glyph::Asset("TB_New")),
+                        "添加唯一键",
+                        false,
+                        true,
                     )
-                    .child(tsep())
-                    .child(
-                        tbtn(
-                            "dun-add",
-                            gicon(art::Glyph::Asset("TB_New")),
-                            "添加唯一键",
-                            false,
-                            true,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.design_add_unique(did, window, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.design_add_unique(did, window, cx)
+                    }))
+                    .test_support(),
+                )
+                .child(
+                    tbtn(
+                        "dun-del",
+                        gicon(art::Glyph::Asset("TB_Delete")),
+                        "删除唯一键",
+                        false,
+                        !ds.uniques.is_empty(),
+                    )
+                    .when(!ds.uniques.is_empty(), |s| {
+                        s.on_click(cx.listener(move |this, _, window, cx| {
+                            let row = this
+                                .opened
+                                .iter()
+                                .find(|t| t.did == did)
+                                .and_then(|t| t.dstate.as_ref())
+                                .map(Self::design_unique_sel)
+                                .unwrap_or(0);
+                            this.design_remove_unique(did, row, window, cx)
                         }))
-                        .test_support(),
-                    )
-                    .child(
-                        tbtn(
-                            "dun-del",
-                            gicon(art::Glyph::Asset("TB_Delete")),
-                            "删除唯一键",
-                            false,
-                            !ds.uniques.is_empty(),
-                        )
-                        .when(!ds.uniques.is_empty(), |s| {
-                            s.on_click(cx.listener(move |this, _, window, cx| {
-                                let row = this
-                                    .opened
-                                    .iter()
-                                    .find(|t| t.did == did)
-                                    .and_then(|t| t.dstate.as_ref())
-                                    .map(Self::design_unique_sel)
-                                    .unwrap_or(0);
-                                this.design_remove_unique(did, row, window, cx)
-                            }))
-                        })
-                        .test_support(),
-                    )
-                    .child(toolbar_tail())
-            } else if ds.sub == 4 {
-                h_flex()
-                    .h(px(D_TOOLBAR_H))
-                    .flex_none()
-                    .items_center()
-                    .px(px(4.))
-                    .bg(to_hsla(p.chrome))
-                    .border_b_1()
-                    .border_color(soft)
-                    .child(
-                        tbtn(
-                            "dsave",
-                            gicon(art::Glyph::SaveFile),
-                            "保存",
-                            false,
-                            can_save,
-                        )
+                    })
+                    .test_support(),
+                )
+                .child(toolbar_tail())
+        } else if ds.sub == 4 {
+            h_flex()
+                .h(px(D_TOOLBAR_H))
+                .flex_none()
+                .items_center()
+                .px(px(4.))
+                .bg(to_hsla(p.chrome))
+                .border_b_1()
+                .border_color(soft)
+                .child(
+                    tbtn("dsave", gicon(art::Glyph::SaveFile), "保存", false, can_save)
                         .when(can_save, |s| {
                             s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
                         })
                         .test_support(),
-                    )
-                    .child(tsep())
-                    .child(
-                        tbtn(
-                            "dck-add",
-                            gicon(art::Glyph::Asset("TB_New")),
-                            "添加检查",
-                            false,
-                            true,
-                        )
+                )
+                .child(tsep())
+                .child(
+                    tbtn("dck-add", gicon(art::Glyph::Asset("TB_New")), "添加检查", false, true)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.design_add_check(did, window, cx)
                         }))
                         .test_support(),
+                )
+                .child(
+                    tbtn(
+                        "dck-del",
+                        gicon(art::Glyph::Asset("TB_Delete")),
+                        "删除检查",
+                        false,
+                        !ds.checks.is_empty(),
                     )
-                    .child(
-                        tbtn(
-                            "dck-del",
-                            gicon(art::Glyph::Asset("TB_Delete")),
-                            "删除检查",
-                            false,
-                            !ds.checks.is_empty(),
-                        )
-                        .when(!ds.checks.is_empty(), |s| {
-                            s.on_click(cx.listener(move |this, _, window, cx| {
-                                let row = this
-                                    .opened
-                                    .iter()
-                                    .find(|t| t.did == did)
-                                    .and_then(|t| t.dstate.as_ref())
-                                    .map(Self::design_check_sel)
-                                    .unwrap_or(0);
-                                this.design_remove_check(did, row, window, cx)
-                            }))
-                        })
-                        .test_support(),
-                    )
-                    .child(toolbar_tail())
-            } else if ds.sub == 5 {
-                h_flex()
-                    .h(px(D_TOOLBAR_H))
-                    .flex_none()
-                    .items_center()
-                    .px(px(4.))
-                    .bg(to_hsla(p.chrome))
-                    .border_b_1()
-                    .border_color(soft)
-                    .child(
-                        tbtn(
-                            "dsave",
-                            gicon(art::Glyph::SaveFile),
-                            "保存",
-                            false,
-                            can_save,
-                        )
+                    .when(!ds.checks.is_empty(), |s| {
+                        s.on_click(cx.listener(move |this, _, window, cx| {
+                            let row = this
+                                .opened
+                                .iter()
+                                .find(|t| t.did == did)
+                                .and_then(|t| t.dstate.as_ref())
+                                .map(Self::design_check_sel)
+                                .unwrap_or(0);
+                            this.design_remove_check(did, row, window, cx)
+                        }))
+                    })
+                    .test_support(),
+                )
+                .child(toolbar_tail())
+        } else if ds.sub == 5 {
+            h_flex()
+                .h(px(D_TOOLBAR_H))
+                .flex_none()
+                .items_center()
+                .px(px(4.))
+                .bg(to_hsla(p.chrome))
+                .border_b_1()
+                .border_color(soft)
+                .child(
+                    tbtn("dsave", gicon(art::Glyph::SaveFile), "保存", false, can_save)
                         .when(can_save, |s| {
                             s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
                         })
                         .test_support(),
-                    )
-                    .child(tsep())
-                    .child(
-                        tbtn(
-                            "dex-add",
-                            gicon(art::Glyph::Asset("TB_New")),
-                            "添加排除",
-                            false,
-                            true,
-                        )
+                )
+                .child(tsep())
+                .child(
+                    tbtn("dex-add", gicon(art::Glyph::Asset("TB_New")), "添加排除", false, true)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.design_add_exclude(did, window, cx)
                         }))
                         .test_support(),
+                )
+                .child(
+                    tbtn(
+                        "dex-del",
+                        gicon(art::Glyph::Asset("TB_Delete")),
+                        "删除排除",
+                        false,
+                        !ds.excludes.is_empty(),
                     )
-                    .child(
-                        tbtn(
-                            "dex-del",
-                            gicon(art::Glyph::Asset("TB_Delete")),
-                            "删除排除",
-                            false,
-                            !ds.excludes.is_empty(),
-                        )
-                        .when(!ds.excludes.is_empty(), |s| {
-                            s.on_click(cx.listener(move |this, _, window, cx| {
-                                let row = this
-                                    .opened
-                                    .iter()
-                                    .find(|t| t.did == did)
-                                    .and_then(|t| t.dstate.as_ref())
-                                    .map(Self::design_exclude_sel)
-                                    .unwrap_or(0);
-                                this.design_remove_exclude(did, row, window, cx)
-                            }))
-                        })
-                        .test_support(),
-                    )
-                    .child(toolbar_tail())
-            } else if ds.sub == 6 {
-                h_flex()
-                    .h(px(D_TOOLBAR_H))
-                    .flex_none()
-                    .items_center()
-                    .px(px(4.))
-                    .bg(to_hsla(p.chrome))
-                    .border_b_1()
-                    .border_color(soft)
-                    .child(
-                        tbtn(
-                            "dsave",
-                            gicon(art::Glyph::SaveFile),
-                            "保存",
-                            false,
-                            can_save,
-                        )
+                    .when(!ds.excludes.is_empty(), |s| {
+                        s.on_click(cx.listener(move |this, _, window, cx| {
+                            let row = this
+                                .opened
+                                .iter()
+                                .find(|t| t.did == did)
+                                .and_then(|t| t.dstate.as_ref())
+                                .map(Self::design_exclude_sel)
+                                .unwrap_or(0);
+                            this.design_remove_exclude(did, row, window, cx)
+                        }))
+                    })
+                    .test_support(),
+                )
+                .child(toolbar_tail())
+        } else if ds.sub == 6 {
+            h_flex()
+                .h(px(D_TOOLBAR_H))
+                .flex_none()
+                .items_center()
+                .px(px(4.))
+                .bg(to_hsla(p.chrome))
+                .border_b_1()
+                .border_color(soft)
+                .child(
+                    tbtn("dsave", gicon(art::Glyph::SaveFile), "保存", false, can_save)
                         .when(can_save, |s| {
                             s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
                         })
                         .test_support(),
-                    )
-                    .child(tsep())
-                    .child(
-                        tbtn(
-                            "drule-add",
-                            gicon(art::Glyph::Asset("TB_New")),
-                            "添加规则",
-                            false,
-                            true,
-                        )
+                )
+                .child(tsep())
+                .child(
+                    tbtn("drule-add", gicon(art::Glyph::Asset("TB_New")), "添加规则", false, true)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.design_add_rule(did, window, cx)
                         }))
                         .test_support(),
+                )
+                .child(
+                    tbtn(
+                        "drule-del",
+                        gicon(art::Glyph::Asset("TB_Delete")),
+                        "删除规则",
+                        false,
+                        !ds.rules.is_empty(),
                     )
-                    .child(
-                        tbtn(
-                            "drule-del",
-                            gicon(art::Glyph::Asset("TB_Delete")),
-                            "删除规则",
-                            false,
-                            !ds.rules.is_empty(),
-                        )
-                        .when(!ds.rules.is_empty(), |s| {
-                            s.on_click(cx.listener(move |this, _, window, cx| {
-                                let row = this
-                                    .opened
-                                    .iter()
-                                    .find(|t| t.did == did)
-                                    .and_then(|t| t.dstate.as_ref())
-                                    .map(Self::design_rule_sel)
-                                    .unwrap_or(0);
-                                this.design_remove_rule(did, row, window, cx)
-                            }))
-                        })
-                        .test_support(),
-                    )
-                    .child(toolbar_tail())
-            } else if ds.sub == 8 {
-                h_flex()
-                    .h(px(D_TOOLBAR_H))
-                    .flex_none()
-                    .items_center()
-                    .px(px(4.))
-                    .bg(to_hsla(p.chrome))
-                    .border_b_1()
-                    .border_color(soft)
-                    .child(
-                        tbtn(
-                            "dsave",
-                            gicon(art::Glyph::SaveFile),
-                            "保存",
-                            false,
-                            can_save,
-                        )
-                        .when(can_save, |s| {
-                            s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
-                        })
-                        .test_support(),
-                    )
-                    .child(toolbar_tail())
-            } else if ds.sub == 1 {
-                h_flex()
-                    .h(px(D_TOOLBAR_H))
-                    .flex_none()
-                    .items_center()
-                    .px(px(4.))
-                    .bg(to_hsla(p.chrome))
-                    .border_b_1()
-                    .border_color(soft)
-                    .child(
-                        tbtn(
-                            "dsave",
-                            gicon(art::Glyph::SaveFile),
-                            "保存",
-                            false,
-                            can_save,
-                        )
-                        .when(can_save, |s| {
-                            s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
-                        })
-                        .test_support(),
-                    )
-                    .child(tsep())
-                    .child(
-                        tbtn(
-                            "didx-add",
-                            gicon(art::Glyph::Asset("TB_New")),
-                            "添加索引",
-                            false,
-                            true,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.design_add_index(did, window, cx)
+                    .when(!ds.rules.is_empty(), |s| {
+                        s.on_click(cx.listener(move |this, _, window, cx| {
+                            let row = this
+                                .opened
+                                .iter()
+                                .find(|t| t.did == did)
+                                .and_then(|t| t.dstate.as_ref())
+                                .map(Self::design_rule_sel)
+                                .unwrap_or(0);
+                            this.design_remove_rule(did, row, window, cx)
                         }))
-                        .test_support(),
-                    )
-                    .child(
-                        tbtn(
-                            "didx-del",
-                            gicon(art::Glyph::Asset("TB_Delete")),
-                            "删除索引",
-                            false,
-                            !ds.indexes.is_empty(),
-                        )
-                        .when(!ds.indexes.is_empty(), |s| {
-                            s.on_click(cx.listener(move |this, _, window, cx| {
-                                let row = this
-                                    .opened
-                                    .iter()
-                                    .find(|t| t.did == did)
-                                    .and_then(|t| t.dstate.as_ref())
-                                    .map(Self::design_index_sel)
-                                    .unwrap_or(0);
-                                this.design_remove_index(did, row, window, cx)
-                            }))
-                        })
-                        .test_support(),
-                    )
-                    .child(tsep())
-                    .child(ai_ent(cx))
-                    .child(toolbar_tail())
-            } else {
-                h_flex()
-                    .h(px(D_TOOLBAR_H))
-                    .flex_none()
-                    .items_center()
-                    .px(px(4.))
-                    .bg(to_hsla(p.chrome))
-                    .border_b_1()
-                    .border_color(soft)
-                    .child(
-                        tbtn(
-                            "dsave",
-                            gicon(art::Glyph::SaveFile),
-                            "保存",
-                            false,
-                            can_save,
-                        )
+                    })
+                    .test_support(),
+                )
+                .child(toolbar_tail())
+        } else if ds.sub == 8 {
+            h_flex()
+                .h(px(D_TOOLBAR_H))
+                .flex_none()
+                .items_center()
+                .px(px(4.))
+                .bg(to_hsla(p.chrome))
+                .border_b_1()
+                .border_color(soft)
+                .child(
+                    tbtn("dsave", gicon(art::Glyph::SaveFile), "保存", false, can_save)
                         .when(can_save, |s| {
                             s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
                         })
                         .test_support(),
+                )
+                .child(toolbar_tail())
+        } else if ds.sub == 1 {
+            h_flex()
+                .h(px(D_TOOLBAR_H))
+                .flex_none()
+                .items_center()
+                .px(px(4.))
+                .bg(to_hsla(p.chrome))
+                .border_b_1()
+                .border_color(soft)
+                .child(
+                    tbtn("dsave", gicon(art::Glyph::SaveFile), "保存", false, can_save)
+                        .when(can_save, |s| {
+                            s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
+                        })
+                        .test_support(),
+                )
+                .child(tsep())
+                .child(
+                    tbtn(
+                        "didx-add",
+                        gicon(art::Glyph::Asset("TB_New")),
+                        "添加索引",
+                        false,
+                        true,
                     )
-                    .child(tsep())
-                    .child(
-                        tbtn(
-                            "dadd",
-                            gicon(art::Glyph::Asset("TB_New")),
-                            "添加字段",
-                            false,
-                            true,
-                        )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.design_add_index(did, window, cx)
+                    }))
+                    .test_support(),
+                )
+                .child(
+                    tbtn(
+                        "didx-del",
+                        gicon(art::Glyph::Asset("TB_Delete")),
+                        "删除索引",
+                        false,
+                        !ds.indexes.is_empty(),
+                    )
+                    .when(!ds.indexes.is_empty(), |s| {
+                        s.on_click(cx.listener(move |this, _, window, cx| {
+                            let row = this
+                                .opened
+                                .iter()
+                                .find(|t| t.did == did)
+                                .and_then(|t| t.dstate.as_ref())
+                                .map(Self::design_index_sel)
+                                .unwrap_or(0);
+                            this.design_remove_index(did, row, window, cx)
+                        }))
+                    })
+                    .test_support(),
+                )
+                .child(tsep())
+                .child(ai_ent(cx))
+                .child(toolbar_tail())
+        } else {
+            h_flex()
+                .h(px(D_TOOLBAR_H))
+                .flex_none()
+                .items_center()
+                .px(px(4.))
+                .bg(to_hsla(p.chrome))
+                .border_b_1()
+                .border_color(soft)
+                .child(
+                    tbtn("dsave", gicon(art::Glyph::SaveFile), "保存", false, can_save)
+                        .when(can_save, |s| {
+                            s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
+                        })
+                        .test_support(),
+                )
+                .child(tsep())
+                .child(
+                    tbtn("dadd", gicon(art::Glyph::Asset("TB_New")), "添加字段", false, true)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.design_add_col(did, window, cx)
                         }))
                         .test_support(),
+                )
+                .child(
+                    tbtn(
+                        "ddel",
+                        gicon(art::Glyph::Asset("TB_Delete")),
+                        "删除字段",
+                        false,
+                        ds.cols.len() > 1,
                     )
-                    .child(
-                        tbtn(
-                            "ddel",
-                            gicon(art::Glyph::Asset("TB_Delete")),
-                            "删除字段",
-                            false,
-                            ds.cols.len() > 1,
+                    .when(ds.cols.len() > 1, |s| {
+                        s.on_click(
+                            cx.listener(move |this, _, _, cx| this.design_del_col(did, cx)),
                         )
-                        .when(ds.cols.len() > 1, |s| {
-                            s.on_click(
-                                cx.listener(move |this, _, _, cx| this.design_del_col(did, cx)),
-                            )
-                        })
-                        .test_support(),
+                    })
+                    .test_support(),
+                )
+                .child(
+                    tbtn(
+                        "dkey",
+                        gicon(art::Glyph::KeyGold),
+                        "主键",
+                        true,
+                        !ds.cols.is_empty(),
                     )
-                    .child(
-                        tbtn(
-                            "dkey",
-                            gicon(art::Glyph::KeyGold),
-                            "主键",
-                            true,
-                            !ds.cols.is_empty(),
+                    .when(!ds.cols.is_empty(), |s| {
+                        s.on_click(
+                            cx.listener(move |this, _, _, cx| this.design_toggle_pk(did, cx)),
                         )
-                        .when(!ds.cols.is_empty(), |s| {
-                            s.on_click(
-                                cx.listener(move |this, _, _, cx| this.design_toggle_pk(did, cx)),
-                            )
-                        })
-                        .test_support(),
-                    )
-                    .child(tsep())
-                    .child(ai_ent(cx))
-                    .child(toolbar_tail())
-            };
+                    })
+                    .test_support(),
+                )
+                .child(tsep())
+                .child(ai_ent(cx))
+                .child(toolbar_tail())
+        };
 
         // 子标签条：活动页签铺内容底，非活动可 hover
         let tabbar = h_flex()
@@ -40796,7 +39849,9 @@ impl DaroApp {
                     .px(px(11.5))
                     .items_center()
                     .when(active, |s| s.bg(bg))
-                    .when(!active, |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
+                    .when(!active, |s| {
+                        s.cursor_pointer().hover(move |s| s.bg(hover))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(t) = this.opened.iter_mut().find(|t| t.did == did)
                             && let Some(d) = t.dstate.as_mut()
@@ -40844,7 +39899,8 @@ impl DaroApp {
                     )
                 })
         };
-        let headers = ["名称", "类型", "长度", "小数点", "不是 null", "键", "注释"];
+        let headers =
+            ["名称", "类型", "长度", "小数点", "不是 null", "键", "注释"];
         let header_row = h_flex()
             .h(px(D_HEADER_H))
             .flex_none()
@@ -40953,67 +40009,70 @@ impl DaroApp {
         for (r, c) in ds.cols.iter().enumerate() {
             let anchor = r == sel;
             let edits = ds.edits.get(r);
-            let text_cell =
-                |col: usize, f: usize, val: &str, placeholder: &'static str| -> AnyElement {
-                    let current = anchor && col == ds.cur;
-                    let editor = edits.and_then(|e| e[f].clone());
-                    cell_box(r, col)
-                        .when(current, |s| s.bg(accent))
-                        .on_click(cx.listener(move |this, ev, window, cx| {
-                            cell_pick(this, did, r, col, ev, window, cx)
-                        }))
-                        .child(match editor {
-                            Some(e) => div()
+            let text_cell = |col: usize,
+                             f: usize,
+                             val: &str,
+                             placeholder: &'static str|
+             -> AnyElement {
+                let current = anchor && col == ds.cur;
+                let editor = edits.and_then(|e| e[f].clone());
+                cell_box(r, col)
+                    .when(current, |s| s.bg(accent))
+                    .on_click(cx.listener(move |this, ev, window, cx| {
+                        cell_pick(this, did, r, col, ev, window, cx)
+                    }))
+                    .child(match editor {
+                        Some(e) => div()
+                            .absolute()
+                            .left(px(5.))
+                            .right(px(2.))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&e)
+                                        .id(rid(&format!("dinput/{r}/{f}")))
+                                        .h(px(18.))
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .text_size(px(12.)),
+                                ),
+                            )
+                            .into_any_element(),
+                        None => {
+                            let empty = val.is_empty();
+                            div()
                                 .absolute()
                                 .left(px(5.))
-                                .right(px(2.))
                                 .top_0()
                                 .bottom_0()
                                 .flex()
                                 .items_center()
+                                .overflow_hidden()
                                 .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&e)
-                                            .id(rid(&format!("dinput/{r}/{f}")))
-                                            .h(px(18.))
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .text_size(px(12.)),
-                                    ),
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(if current {
+                                            paper
+                                        } else if empty {
+                                            subtle
+                                        } else {
+                                            fg
+                                        })
+                                        .child(if empty {
+                                            placeholder.to_string()
+                                        } else {
+                                            val.to_string()
+                                        }),
                                 )
-                                .into_any_element(),
-                            None => {
-                                let empty = val.is_empty();
-                                div()
-                                    .absolute()
-                                    .left(px(5.))
-                                    .top_0()
-                                    .bottom_0()
-                                    .flex()
-                                    .items_center()
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(if current {
-                                                paper
-                                            } else if empty {
-                                                subtle
-                                            } else {
-                                                fg
-                                            })
-                                            .child(if empty {
-                                                placeholder.to_string()
-                                            } else {
-                                                val.to_string()
-                                            }),
-                                    )
-                                    .into_any_element()
-                            }
-                        })
-                        .test_support()
-                        .into_any_element()
-                };
+                                .into_any_element()
+                        }
+                    })
+                    .test_support()
+                    .into_any_element()
+            };
             let check_cell = {
                 let checked = c.not_null;
                 div()
@@ -41080,12 +40139,15 @@ impl DaroApp {
                             h_flex()
                                 .gap(px(2.))
                                 .items_center()
-                                .child(art::icon(art::Glyph::KeyGold, 14., to_hsla(D_ICON_KEY)))
+                                .child(art::icon(
+                                    art::Glyph::KeyGold,
+                                    14.,
+                                    to_hsla(D_ICON_KEY),
+                                ))
                                 .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(fg)
-                                        .child(format!("{ord}")),
+                                    div().text_size(px(12.)).text_color(fg).child(
+                                        format!("{ord}"),
+                                    ),
                                 ),
                         )
                     })
@@ -41102,13 +40164,8 @@ impl DaroApp {
                             .when(anchor, |s| {
                                 // 行首槽的点击命中交给外层包装：这里直接铺样式
                                 s.bg(selection).child(
-                                    div()
-                                        .absolute()
-                                        .right_0()
-                                        .top_0()
-                                        .bottom_0()
-                                        .w(px(D_ACCENT_BAR_W))
-                                        .bg(accent),
+                                    div().absolute().right_0().top_0().bottom_0()
+                                        .w(px(D_ACCENT_BAR_W)).bg(accent),
                                 )
                             })
                             .w(px(D_GUTTER_W))
@@ -41119,7 +40176,8 @@ impl DaroApp {
                             .border_b_1()
                             .border_color(border)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(t) = this.opened.iter_mut().find(|t| t.did == did)
+                                if let Some(t) =
+                                    this.opened.iter_mut().find(|t| t.did == did)
                                     && let Some(d) = t.dstate.as_mut()
                                 {
                                     d.sel = r;
@@ -41131,12 +40189,7 @@ impl DaroApp {
                     .child(text_cell(0, 0, &c.name, "列名"))
                     .child(text_cell(1, 6, &c.ty, "类型"))
                     .child(text_cell(2, 1, &design_len_display(&c.ty, &c.len), ""))
-                    .child(text_cell(
-                        3,
-                        2,
-                        if c.dec.is_empty() { "0" } else { &c.dec },
-                        "",
-                    ))
+                    .child(text_cell(3, 2, if c.dec.is_empty() { "0" } else { &c.dec }, ""))
                     .child(check_cell)
                     .child(key_cell)
                     .child(text_cell(6, 3, &c.comment, ""))
@@ -41164,12 +40217,7 @@ impl DaroApp {
                 .border_color(soft)
                 .bg(bg)
                 .overflow_hidden()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(subtle)
-                        .child(v.to_string()),
-                )
+                .child(div().text_size(px(12.)).text_color(subtle).child(v.to_string()))
                 .into_any_element()
         };
         let prop_row = |label: &str, w: f32, control: AnyElement| -> AnyElement {
@@ -41268,7 +40316,8 @@ impl DaroApp {
                                     )
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(t) = this.opened.iter_mut().find(|t| t.did == did)
+                                    if let Some(t) =
+                                        this.opened.iter_mut().find(|t| t.did == did)
                                         && let Some(d) = t.dstate.as_mut()
                                         && let Some(col) = d.cols.get_mut(sel)
                                     {
@@ -41388,7 +40437,13 @@ impl DaroApp {
                             .child(div().w(px(total_w)).child(grid)),
                     ),
             )
-            .children(self.d_split_pair(tab.did, D_SPLIT_FIELDS, props_native, props, cx))
+            .children(self.d_split_pair(
+                tab.did,
+                D_SPLIT_FIELDS,
+                props_native,
+                props,
+                cx,
+            ))
             .into_any_element();
 
         // ── SQL 预览页（参考界面 cameras 屏口径）────────────────
@@ -41396,10 +40451,7 @@ impl DaroApp {
         //   末尾固定带触发器 / 规则的生成段，右上角复制按钮；
         // 「DDL」子页 = 「之前：/之后：」并排行号对比，改动行整行铺绿底。
         let dark = self.dark;
-        let schema_name = catalog::schemas(&conn, tab.db)
-            .get(tab.schema)
-            .copied()
-            .unwrap_or("");
+        let schema_name = catalog::schemas(&conn, tab.db).get(tab.schema).copied().unwrap_or("");
         let owner = if matches!(conn.kind, mock::DbKind::PostgreSql) {
             conn.user.as_str()
         } else {
@@ -41488,20 +40540,25 @@ impl DaroApp {
             // id 挂外层（滚动条包一层内层 div，否则 overflow_scrollbar 会拆掉
             // test_support 的观察包装，元素就从测试注册表里消失）
             let pane = |id: &'static str, lines: &[&str], chg: &[bool], w: f32, order: u64| {
-                div().id(rid(id)).test_support().flex_1().min_w_0().child(
-                    div().size_full().self_start().overflow_scrollbar().child(
-                        v_flex().w(px(w)).child(sql_preview::code_block(
-                            rid(&format!("{id}-sql")),
-                            lines,
-                            chg,
-                            gutter_w,
-                            w,
-                            order,
-                            dark,
-                            fg,
-                        )),
-                    ),
-                )
+                div()
+                    .id(rid(id))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div().size_full().self_start().overflow_scrollbar().child(
+                            v_flex().w(px(w)).child(sql_preview::code_block(
+                                rid(&format!("{id}-sql")),
+                                lines,
+                                chg,
+                                gutter_w,
+                                w,
+                                order,
+                                dark,
+                                fg,
+                            )),
+                        ),
+                    )
             };
             v_flex()
                 .size_full()
@@ -41566,23 +40623,28 @@ impl DaroApp {
                 .relative()
                 .size_full()
                 .child(
-                    div().id("dsql-scroll").test_support().size_full().child(
-                        div().size_full().self_start().overflow_scrollbar().child(
-                            v_flex()
-                                .w(px(w_change))
-                                .pt(px(6.))
-                                .child(sql_preview::code_block(
-                                    "dsql-changes-sql",
-                                    &lines,
-                                    &[],
-                                    0.,
-                                    w_change,
-                                    0,
-                                    dark,
-                                    fg,
-                                )),
-                        ),
-                    ),
+                    div()
+                        .id("dsql-scroll")
+                        .test_support()
+                        .size_full()
+                        .child(
+                    div()
+                        .size_full()
+                        .self_start()
+                        .overflow_scrollbar()
+                        .child(v_flex().w(px(w_change)).pt(px(6.)).child(
+                            sql_preview::code_block(
+                                "dsql-changes-sql",
+                                &lines,
+                                &[],
+                                0.,
+                                w_change,
+                                0,
+                                dark,
+                                fg,
+                            ),
+                        )),
+                ),
                 )
                 .when(!change_sql.is_empty(), |s| s.child(copy_btn))
                 .into_any_element()
@@ -41623,9 +40685,7 @@ impl DaroApp {
             .size_full()
             .child(page)
             .when(ds.popup.is_some(), |s| s.child(popup))
-            .when(self.popup_drag.is_some(), |s| {
-                s.child(self.popup_capture(cx))
-            })
+            .when(self.popup_drag.is_some(), |s| s.child(self.popup_capture(cx)))
             .into_any_element()
     }
 
@@ -41642,41 +40702,20 @@ impl DaroApp {
         _border: Hsla,
     ) -> AnyElement {
         let description = match tab_index {
-            1 => format!(
-                "索引设计器（{}）：管理表的索引定义，包括主键索引、唯一索引、普通索引等。",
-                table
-            ),
-            2 => format!(
-                "外键设计器（{}）：定义表之间的外键关系，设置引用约束与级联规则。",
-                table
-            ),
-            3 => format!(
-                "唯一键设计器（{}）：管理唯一约束，确保列或列组合的值唯一。",
-                table
-            ),
-            4 => format!(
-                "检查约束设计器（{}）：定义 CHECK 约束，限制列值必须满足的条件。",
-                table
-            ),
+            1 => format!("索引设计器（{}）：管理表的索引定义，包括主键索引、唯一索引、普通索引等。", table),
+            2 => format!("外键设计器（{}）：定义表之间的外键关系，设置引用约束与级联规则。", table),
+            3 => format!("唯一键设计器（{}）：管理唯一约束，确保列或列组合的值唯一。", table),
+            4 => format!("检查约束设计器（{}）：定义 CHECK 约束，限制列值必须满足的条件。", table),
             5 => {
                 if matches!(conn.kind, mock::DbKind::PostgreSql) {
-                    format!(
-                        "排除约束设计器（{}）：PostgreSQL 特有的排除约束，用于防止重叠范围等场景。",
-                        table
-                    )
+                    format!("排除约束设计器（{}）：PostgreSQL 特有的排除约束，用于防止重叠范围等场景。", table)
                 } else {
                     format!("排除约束（{}）：此约束类型仅 PostgreSQL 支持。", table)
                 }
             }
             6 => format!("规则设计器（{}）：管理数据库规则（查询重写规则）。", table),
-            7 => format!(
-                "触发器设计器（{}）：定义 BEFORE/AFTER/INSTEAD OF 触发器及其执行逻辑。",
-                table
-            ),
-            8 => format!(
-                "选项配置（{}）：设置表的存储引擎、字符集、排序规则等选项。",
-                table
-            ),
+            7 => format!("触发器设计器（{}）：定义 BEFORE/AFTER/INSTEAD OF 触发器及其执行逻辑。", table),
+            8 => format!("选项配置（{}）：设置表的存储引擎、字符集、排序规则等选项。", table),
             9 => format!("注释编辑器（{}）：为表及其列添加或修改注释说明。", table),
             _ => format!("子页 {} 即将实现。", tab_index),
         };
@@ -41820,11 +40859,9 @@ impl DaroApp {
             .border_b_1()
             .border_color(soft)
             .child(
-                dbtn("dsave", art::Glyph::SaveFile, "保存", can_save)
-                    .when(can_save, {
-                        |s| s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
-                    })
-                    .test_support(),
+                dbtn("dsave", art::Glyph::SaveFile, "保存", can_save).when(can_save, {
+                    |s| s.on_click(cx.listener(move |this, _, _, cx| this.design_save(did, cx)))
+                }).test_support(),
             )
             .child(tsep())
             .when(is_view_kind, |s| {
@@ -41877,7 +40914,12 @@ impl DaroApp {
                 .when(view_rules, |s| {
                     s.child(tsep())
                         .child(
-                            dbtn("vrule-add", art::Glyph::Asset("TB_New"), "添加规则", true)
+                            dbtn(
+                                "vrule-add",
+                                art::Glyph::Asset("TB_New"),
+                                "添加规则",
+                                true,
+                            )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.design_add_rule(did, window, cx)
                                 }))
@@ -41907,7 +40949,12 @@ impl DaroApp {
                 })
             })
             .when(ds.saving, |s| {
-                s.child(div().text_size(px(12.)).text_color(muted).child("保存中…"))
+                s.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .child("保存中…"),
+                )
             })
             .when_some(ds.note.clone(), |s, note| {
                 let color = if note.starts_with("保存失败") {
@@ -42036,12 +41083,14 @@ impl DaroApp {
                 .size_full()
                 .bg(bg)
                 .child(
-                    div().size_full().child(
-                        Editor::new(&editor)
-                            .appearance(false)
-                            .bordered(false)
-                            .h_full(),
-                    ),
+                    div()
+                        .size_full()
+                        .child(
+                            Editor::new(&editor)
+                                .appearance(false)
+                                .bordered(false)
+                                .h_full(),
+                        ),
                 )
                 .into_any_element(),
             None => v_flex()
@@ -42071,9 +41120,7 @@ impl DaroApp {
         let Some(tab) = self.opened.iter().find(|t| t.did == did) else {
             return;
         };
-        let Some(ds) = tab.dstate.as_ref() else {
-            return;
-        };
+        let Some(ds) = tab.dstate.as_ref() else { return };
         let sql = ds.view_body.trim().to_string();
         let conn = self
             .conns
@@ -42101,11 +41148,7 @@ impl DaroApp {
         if sql.is_empty() {
             outcome.message = Some("定义正文为空，无可预览结果。".to_string());
         } else if let Some(t) = target.as_ref() {
-            let stmt = if explain {
-                t.explain_sql(&sql)
-            } else {
-                sql.clone()
-            };
+            let stmt = if explain { t.explain_sql(&sql) } else { sql.clone() };
             outcome.sql = stmt.clone();
             match t.execute(&stmt, t.row_limit()) {
                 Ok(out) => {
@@ -42136,7 +41179,10 @@ impl DaroApp {
         // 消息页口径同查询页：语句原文 + `> 结果` + `> 查询时间`
         let mut log = String::new();
         if !outcome.sql.is_empty() {
-            log.push_str(&format!("{}\n", outcome.sql.replace(['\n', '\r'], " ")));
+            log.push_str(&format!(
+                "{}\n",
+                outcome.sql.replace(['\n', '\r'], " ")
+            ));
         }
         match (&outcome.result, &outcome.message) {
             (Some(_), None) => log.push_str("> OK\n"),
@@ -42175,9 +41221,7 @@ impl DaroApp {
         let Some(tab) = self.opened.iter_mut().find(|t| t.did == did) else {
             return;
         };
-        let Some(ds) = tab.dstate.as_mut() else {
-            return;
-        };
+        let Some(ds) = tab.dstate.as_mut() else { return };
         let Some(editor) = ds.view_editor.clone() else {
             return;
         };
@@ -42231,39 +41275,35 @@ impl DaroApp {
             .bg(to_hsla(p.chrome))
             .border_t_1()
             .border_color(border)
-            .children(
-                [(0usize, "消息"), (1, second)]
-                    .into_iter()
-                    .map(|(i, label)| {
-                        let active = dp.pane == i;
+            .children([(0usize, "消息"), (1, second)].into_iter().map(|(i, label)| {
+                let active = dp.pane == i;
+                div()
+                    .id(rid(&format!("dptab/{i}")))
+                    .px(px(11.5))
+                    .flex()
+                    .items_center()
+                    .bg(if active { bg } else { to_hsla(p.chrome) })
+                    .when(!active, |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(ds) = this
+                            .opened
+                            .iter_mut()
+                            .find(|t| t.did == did)
+                            .and_then(|t| t.dstate.as_mut())
+                            && let Some(pv) = ds.preview.as_mut()
+                        {
+                            pv.pane = i;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
                         div()
-                            .id(rid(&format!("dptab/{i}")))
-                            .px(px(11.5))
-                            .flex()
-                            .items_center()
-                            .bg(if active { bg } else { to_hsla(p.chrome) })
-                            .when(!active, |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(ds) = this
-                                    .opened
-                                    .iter_mut()
-                                    .find(|t| t.did == did)
-                                    .and_then(|t| t.dstate.as_mut())
-                                    && let Some(pv) = ds.preview.as_mut()
-                                {
-                                    pv.pane = i;
-                                }
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(if active { fg } else { muted })
-                                    .child(label),
-                            )
-                            .test_support()
-                    }),
-            );
+                            .text_size(px(12.))
+                            .text_color(if active { fg } else { muted })
+                            .child(label),
+                    )
+                    .test_support()
+            }));
 
         let body: AnyElement = if dp.pane == 0 {
             div()
@@ -42364,11 +41404,7 @@ impl DaroApp {
         );
         let view_w = {
             let measured = dp.scroll.bounds().size.width.as_f32();
-            if measured > 0. {
-                measured
-            } else {
-                self.viewport_w
-            }
+            if measured > 0. { measured } else { self.viewport_w }
         };
         let (first_col, last_col, col_pad_l, col_pad_r) = visible_col_window(
             dp.scroll.offset().x.as_f32().abs(),
@@ -42399,27 +41435,27 @@ impl DaroApp {
                     .skip(first_col)
                     .take(last_col - first_col)
                     .map(|(dc, col)| {
+                div()
+                    .w(px(col_widths[dc]))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(6.))
+                    .bg(to_hsla(p.background))
+                    .border_b_1()
+                    .border_r_1()
+                    .border_color(soft)
+                    .child(
                         div()
-                            .w(px(col_widths[dc]))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px(px(6.))
-                            .bg(to_hsla(p.background))
-                            .border_b_1()
-                            .border_r_1()
-                            .border_color(soft)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .font_medium()
-                                    .text_color(fg)
-                                    .child(col.name.clone()),
-                            )
-                    }),
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_medium()
+                            .text_color(fg)
+                            .child(col.name.clone()),
+                    )
+                })
             )
             .when(col_pad_r > 0., |s| {
                 s.child(div().w(px(col_pad_r)).h_full().flex_none())
@@ -42462,45 +41498,41 @@ impl DaroApp {
                             .skip(first_col)
                             .take(last_col - first_col)
                             .map(|(cix, col)| {
-                                let value = row.get(cix).cloned().unwrap_or_default();
+                        let value = row.get(cix).cloned().unwrap_or_default();
+                        div()
+                            .id(rid(&format!("dpcell/{rix}/{cix}")))
+                            .w(px(col_widths[cix]))
+                            .h_full()
+                            .flex_none()
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .when(col.numeric, |s| s.justify_end())
+                            .border_b_1()
+                            .border_r_1()
+                            .border_color(soft)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.design_pick_cell(did, rix, cix, cx);
+                            }))
+                            .test_support()
+                            .child(
                                 div()
-                                    .id(rid(&format!("dpcell/{rix}/{cix}")))
-                                    .w(px(col_widths[cix]))
-                                    .h_full()
-                                    .flex_none()
-                                    .px(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .when(col.numeric, |s| s.justify_end())
-                                    .border_b_1()
-                                    .border_r_1()
-                                    .border_color(soft)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.design_pick_cell(did, rix, cix, cx);
-                                    }))
-                                    .test_support()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .max_w_full()
-                                            .truncate()
-                                            .text_size(px(11.5))
-                                            .text_color(fg)
-                                            .child(value),
-                                    )
-                            }),
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(fg)
+                                    .child(value),
+                            )
+                    })
                     )
                     .when(col_pad_r > 0., |s| {
                         s.child(div().w(px(col_pad_r)).h_full().flex_none())
                     })
             }))
             .when(last_row < row_count, |s| {
-                s.child(
-                    div()
-                        .flex_none()
-                        .h(px((row_count - last_row) as f32 * Q_ROW_H)),
-                )
+                s.child(div().flex_none().h(px((row_count - last_row) as f32 * Q_ROW_H)))
             });
 
         let footer = h_flex()
@@ -42695,7 +41727,11 @@ impl DaroApp {
                                 .child(
                                     div()
                                         .text_size(px(12.))
-                                        .text_color(if val.trim().is_empty() { subtle } else { fg })
+                                        .text_color(if val.trim().is_empty() {
+                                            subtle
+                                        } else {
+                                            fg
+                                        })
                                         .child(if val.trim().is_empty() {
                                             placeholders[f].to_string()
                                         } else {
@@ -42722,7 +41758,9 @@ impl DaroApp {
                     .border_color(soft)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.design_del_param(did, r, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.design_del_param(did, r, cx)
+                    }))
                     .child(
                         Icon::new(ZedIcon::Close)
                             .with_size(px(12.))
@@ -42751,9 +41789,9 @@ impl DaroApp {
             .rounded(px(2.))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.design_add_param(did, window, cx)),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.design_add_param(did, window, cx)
+            }))
             .child(art::icon(
                 art::Glyph::Asset("TB_New"),
                 13.,
@@ -42850,13 +41888,16 @@ impl DaroApp {
                                     .into_any_element(),
                             }),
                     )
-                    .child(div().text_size(px(12.)).text_color(muted).child(
-                        if ds.ret_ty.trim().is_empty() {
-                            "（留空 = 无返回值）".to_string()
-                        } else {
-                            ds.ret_ty.clone()
-                        },
-                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(if ds.ret_ty.trim().is_empty() {
+                                "（留空 = 无返回值）".to_string()
+                            } else {
+                                ds.ret_ty.clone()
+                            }),
+                    )
                     .child(
                         Button::new(rid("ret-clear"))
                             .ghost()
@@ -42871,24 +41912,42 @@ impl DaroApp {
                             })),
                     ),
             )
-            .child(div().text_size(px(12.)).text_color(muted).child(hint))
-            .child(div().text_size(px(12.)).text_color(subtle).child(format!(
-                "提示：{} 参数",
-                ds.params.iter().filter(|x| !design_param_blank(x)).count()
-            )))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(hint),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(subtle)
+                    .child(format!(
+                        "提示：{} 参数",
+                        ds.params.iter().filter(|x| !design_param_blank(x)).count()
+                    )),
+            )
             .child(
                 // 当前连接 / 模式的说明（函数生成的 DDL 会带上模式限定名）
-                div().text_size(px(12.)).text_color(subtle).child(format!(
-                    "连接：{} · 模式：{}",
-                    conn.name,
-                    if tab_schema(&conn, tab).is_empty() {
-                        "（无）"
-                    } else {
-                        tab_schema(&conn, tab)
-                    }
-                )),
+                div()
+                    .text_size(px(12.))
+                    .text_color(subtle)
+                    .child(format!(
+                        "连接：{} · 模式：{}",
+                        conn.name,
+                        if tab_schema(&conn, tab).is_empty() {
+                            "（无）"
+                        } else {
+                            tab_schema(&conn, tab)
+                        }
+                    )),
             )
-            .child(div().mt(px(4.)).h(px(1.)).bg(to_hsla(p.border)))
+            .child(
+                div()
+                    .mt(px(4.))
+                    .h(px(1.))
+                    .bg(to_hsla(p.border)),
+            )
             .child(
                 div()
                     .text_size(px(12.))
@@ -42916,12 +41975,7 @@ impl DaroApp {
                 Some(state) => div()
                     .relative()
                     .w(px(372.))
-                    .child(
-                        Input::new(&state)
-                            .h(px(24.))
-                            .appearance(true)
-                            .bordered(true),
-                    )
+                    .child(Input::new(&state).h(px(24.)).appearance(true).bordered(true))
                     .child(
                         div()
                             .absolute()
@@ -42945,12 +41999,7 @@ impl DaroApp {
             match state {
                 Some(state) => div()
                     .w(px(372.))
-                    .child(
-                        Input::new(&state)
-                            .h(px(24.))
-                            .appearance(true)
-                            .bordered(true),
-                    )
+                    .child(Input::new(&state).h(px(24.)).appearance(true).bordered(true))
                     .into_any_element(),
                 None => div().w(px(372.)).h(px(24.)).into_any_element(),
             }
@@ -43166,11 +42215,8 @@ impl DaroApp {
                             to_hsla(0x6d6d6d)
                         })
                         .when(active, |s| {
-                            s.border_b_2().border_color(if dark {
-                                accent
-                            } else {
-                                to_hsla(0x00a2e8)
-                            })
+                            s.border_b_2()
+                                .border_color(if dark { accent } else { to_hsla(0x00a2e8) })
                         })
                         .child(label),
                 )
@@ -43202,29 +42248,20 @@ impl DaroApp {
                 .flex_1()
                 .min_h_0()
                 .child(
-                    div()
-                        .size_full()
-                        .self_start()
-                        .overflow_scrollbar()
-                        .bg(to_hsla(0xffffff))
-                        .pt(px(0.))
-                        .px(px(1.))
-                        .child(
-                            v_flex()
-                                .id(rid("dsql-block"))
-                                .test_support()
-                                .w(px(w))
-                                .child(sql_preview::code_block(
-                                    rid("dsql-block-sql"),
-                                    &lines,
-                                    &[],
-                                    0.,
-                                    w,
-                                    0,
-                                    dark,
-                                    fg,
-                                )),
-                        ),
+                    div().size_full().self_start().overflow_scrollbar().bg(to_hsla(0xffffff)).pt(px(0.)).px(
+                        px(1.),
+                    )
+                    .child(v_flex().id(rid("dsql-block")).test_support().w(px(w)).child(
+                        sql_preview::code_block(
+                        rid("dsql-block-sql"),
+                        &lines,
+                        &[],
+                        0.,
+                        w,
+                        0,
+                        dark,
+                        fg,
+                    ))),
                 )
                 .into_any_element()
         } else {
@@ -43301,14 +42338,7 @@ impl DaroApp {
     }
 
     /// 按下网格与属性面板那条缝：记下起点 y、缝位与当时的面板高。
-    fn d_prop_resize_begin(
-        &mut self,
-        did: u64,
-        slot: u32,
-        y: f32,
-        h0: f32,
-        cx: &mut Context<Self>,
-    ) {
+    fn d_prop_resize_begin(&mut self, did: u64, slot: u32, y: f32, h0: f32, cx: &mut Context<Self>) {
         self.d_prop_drag = Some((did, slot, y, h0));
         cx.notify();
     }
@@ -43319,9 +42349,14 @@ impl DaroApp {
         let Some((did, slot, y0, h0)) = self.d_prop_drag else {
             return;
         };
-        let max =
-            (self.viewport_h - TITLE_H - RIBBON_H - D_TABBAR_H - D_TOOLBAR_H - STATUS_BAR_H - 160.)
-                .max(D_PROPS_MIN_H);
+        let max = (self.viewport_h
+            - TITLE_H
+            - RIBBON_H
+            - D_TABBAR_H
+            - D_TOOLBAR_H
+            - STATUS_BAR_H
+            - 160.)
+            .max(D_PROPS_MIN_H);
         let h = (h0 - (y - y0)).clamp(D_PROPS_MIN_H, max);
         let Some(ds) = self
             .opened
@@ -43670,9 +42705,7 @@ impl DaroApp {
             .gap(px(4.))
             .items_center()
             .rounded(px(2.))
-            .when(running && !stopping, |s| {
-                s.cursor_pointer().hover(move |s| s.bg(hover))
-            })
+            .when(running && !stopping, |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
             .child(art::icon(art::Glyph::StopOutline, 16., muted))
             .child(
                 div()
@@ -43758,7 +42791,14 @@ impl DaroApp {
                 .child(div().text_size(px(13.)).text_color(fg).child(label))
                 .test_support()
         };
-        let qsep = || div().w(px(1.)).h(px(22.)).mx(px(8.)).flex_none().bg(border);
+        let qsep = || {
+            div()
+                .w(px(1.))
+                .h(px(22.))
+                .mx(px(8.))
+                .flex_none()
+                .bg(border)
+        };
         let qbar = h_flex()
             .h(px(Q_TOOLBAR_H))
             .flex_none()
@@ -43828,13 +42868,7 @@ impl DaroApp {
             })
             .child(div().w(px(10.)))
             // 包一层观察容器只为了让测试能点「运行」本体
-            .child(
-                div()
-                    .id("qrun-wrap")
-                    .flex_none()
-                    .test_support()
-                    .child(run_btn),
-            )
+            .child(div().id("qrun-wrap").flex_none().test_support().child(run_btn))
             .child(div().w(px(8.)))
             .child(stop_btn)
             .child(div().w(px(8.)))
@@ -43903,7 +42937,8 @@ impl DaroApp {
                                     })
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(t) = this.opened.iter_mut().find(|t| t.qid == qid)
+                                    if let Some(t) =
+                                        this.opened.iter_mut().find(|t| t.qid == qid)
                                         && let Some(q) = t.qstate.as_mut()
                                     {
                                         q.pane = i;
@@ -43952,15 +42987,19 @@ impl DaroApp {
                 .overflow_hidden()
                 .p(px(12.))
                 .child(
-                    div().id("qlog").size_full().test_support().child(
-                        Textarea::new(&q.log)
-                            .appearance(false)
-                            .bordered(false)
-                            .readonly(true)
-                            .h_full()
-                            .text_size(px(12.5))
-                            .text_color(fg),
-                    ),
+                    div()
+                        .id("qlog")
+                        .size_full()
+                        .test_support()
+                        .child(
+                            Textarea::new(&q.log)
+                                .appearance(false)
+                                .bordered(false)
+                                .readonly(true)
+                                .h_full()
+                                .text_size(px(12.5))
+                                .text_color(fg),
+                        ),
                 )
                 .test_support()
                 .into_any_element()
@@ -44208,19 +43247,8 @@ impl DaroApp {
                         false,
                         None,
                         move |this, window, cx| {
-                            // 三个 AI 入口都开聊天窗，预置对应的提问措辞
-                            let prefill = match i {
-                                0 => "解释这条 SQL 的执行计划与含义：",
-                                1 => "优化这条 SQL，给出改写建议：",
-                                _ => "按下面的需求生成 SQL：",
-                            };
-                            let dark = this.dark;
-                            ai_dialog::open_ai_chat(
-                                dark,
-                                "SQL".to_string(),
-                                prefill.to_string(),
-                                cx,
-                            );
+                            // 「询问 AI」整套是参考界面企业版能力，先给统一说明窗
+                            ent_coming_soon(this.dark, cx);
                             this.query_close_popup(qid, window, cx);
                         },
                         cx,
@@ -44252,9 +43280,9 @@ impl DaroApp {
             .bottom(px(0.))
             .track_focus(&q.popup_focus)
             .occlude()
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.query_close_popup(qid, window, cx)),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.query_close_popup(qid, window, cx)
+            }))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     this.query_close_popup(qid, window, cx);
@@ -44404,10 +43432,13 @@ impl DaroApp {
             .enumerate()
             .map(|(i, o)| {
                 let failed = query_outcome_failed(o);
-                let msg = o.message.clone().unwrap_or_else(|| match o.result {
-                    Some(_) => "OK".to_string(),
-                    None => "演示数据：写操作未执行".to_string(),
-                });
+                let msg = o
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| match o.result {
+                        Some(_) => "OK".to_string(),
+                        None => "演示数据：写操作未执行".to_string(),
+                    });
                 // 单行预览要压平：消息里夹着整条语句（含换行），一行高不压平会被垂直裁成中段；
                 // 后半截的 `in {sql} at offset {n}` 与「查询」列重复，只留报错前半句
                 let preview = Self::error_head(&msg).replace(['\n', '\r'], " ");
@@ -44652,16 +43683,20 @@ impl DaroApp {
                                 .text_color(color)
                                 .child(text),
                         )
-                        .child(h_flex().justify_end().child(
-                            ui::secondary_button("qsum-detail-ok", "确定").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(q) = Self::query_state_mut(&mut this.opened, qid) {
-                                        q.sum_detail = None;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )),
+                        .child(
+                            h_flex().justify_end().child(
+                                ui::secondary_button("qsum-detail-ok", "确定").on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(q) =
+                                            Self::query_state_mut(&mut this.opened, qid)
+                                        {
+                                            q.sum_detail = None;
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                        ),
                 )
             })
             .into_any_element()
@@ -44782,14 +43817,10 @@ impl DaroApp {
             .child(
                 rbtn(
                     "pin",
-                    Icon::new(if out.pinned {
-                        ZedIcon::Unpin
-                    } else {
-                        ZedIcon::Pin
-                    })
-                    .with_size(px(16.))
-                    .text_color(muted)
-                    .into_any_element(),
+                    Icon::new(if out.pinned { ZedIcon::Unpin } else { ZedIcon::Pin })
+                        .with_size(px(16.))
+                        .text_color(muted)
+                        .into_any_element(),
                     if out.pinned { "取消固定" } else { "固定" },
                     true,
                 )
@@ -44908,18 +43939,20 @@ impl DaroApp {
                     .test_support()
                     .flex_1()
                     .min_h_0()
-                    .child(div().size_full().self_start().overflow_scrollbar().child(
-                        v_flex().w(px(sql_w)).child(sql_preview::code_block(
-                            "qinfo/sql-block",
-                            &sql_lines,
-                            &[],
-                            0.,
-                            sql_w,
-                            0,
-                            self.dark,
-                            fg,
-                        )),
-                    )),
+                    .child(
+                        div().size_full().self_start().overflow_scrollbar().child(
+                            v_flex().w(px(sql_w)).child(sql_preview::code_block(
+                                "qinfo/sql-block",
+                                &sql_lines,
+                                &[],
+                                0.,
+                                sql_w,
+                                0,
+                                self.dark,
+                                fg,
+                            )),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -44991,11 +44024,7 @@ impl DaroApp {
         // 列多时同样只建视口附近的列
         let view_w = {
             let measured = scroll.bounds().size.width.as_f32();
-            if measured > 0. {
-                measured
-            } else {
-                self.viewport_w
-            }
+            if measured > 0. { measured } else { self.viewport_w }
         };
         let (first_col, last_col, col_pad_l, col_pad_r) = visible_col_window(
             scroll.offset().x.as_f32().abs(),
@@ -45026,27 +44055,27 @@ impl DaroApp {
                     .skip(first_col)
                     .take(last_col - first_col)
                     .map(|(dc, col)| {
+                div()
+                    .w(px(col_widths[dc]))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    // 类型行在下、两行合成一个表头格：中间不画底边
+                    .bg(head_cell_bg(dc))
+                    .border_r_1()
+                    .border_color(line)
+                    .child(
                         div()
-                            .w(px(col_widths[dc]))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px(px(7.))
-                            // 类型行在下、两行合成一个表头格：中间不画底边
-                            .bg(head_cell_bg(dc))
-                            .border_r_1()
-                            .border_color(line)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .child(col.name.clone()),
-                            )
-                    }),
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(col.name.clone()),
+                    )
+                })
             )
             .when(col_pad_r > 0., |s| {
                 s.child(div().w(px(col_pad_r)).h_full().flex_none())
@@ -45075,48 +44104,48 @@ impl DaroApp {
                     .skip(first_col)
                     .take(last_col - first_col)
                     .map(|(dc, col)| {
-                        let ty = if col.ty.trim().is_empty() {
-                            "(N/A)".to_string()
-                        } else {
-                            col.ty.clone()
-                        };
-                        let cur =
-                            cell.1 == dc || sel_cols.is_some_and(|(c0, c1)| dc >= c0 && dc <= c1);
+                let ty = if col.ty.trim().is_empty() {
+                    "(N/A)".to_string()
+                } else {
+                    col.ty.clone()
+                };
+                let cur = cell.1 == dc
+                    || sel_cols.is_some_and(|(c0, c1)| dc >= c0 && dc <= c1);
+                div()
+                    .relative()
+                    .w(px(col_widths[dc]))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    .gap(px(3.))
+                    .bg(head_cell_bg(dc))
+                    .border_b_1()
+                    .border_r_1()
+                    .border_color(line)
+                    .child(ty_icon(col.numeric, col.ty == "bool", ty_fg))
+                    .child(
                         div()
-                            .relative()
-                            .w(px(col_widths[dc]))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px(px(7.))
-                            .gap(px(3.))
-                            .bg(head_cell_bg(dc))
-                            .border_b_1()
-                            .border_r_1()
-                            .border_color(line)
-                            .child(ty_icon(col.numeric, col.ty == "bool", ty_fg))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(10.5))
-                                    .text_color(ty_fg)
-                                    .child(ty),
-                            )
-                            // 强调条压住类型行底边，和数据页一样不额外占高度
-                            .when(cur, |s| {
-                                s.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .bottom_0()
-                                        .h(px(2.))
-                                        .bg(to_hsla(accent)),
-                                )
-                            })
-                    }),
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(10.5))
+                            .text_color(ty_fg)
+                            .child(ty),
+                    )
+                    // 强调条压住类型行底边，和数据页一样不额外占高度
+                    .when(cur, |s| {
+                        s.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(2.))
+                                .bg(to_hsla(accent)),
+                        )
+                    })
+                })
             )
             .when(col_pad_r > 0., |s| {
                 s.child(div().w(px(col_pad_r)).h_full().flex_none())
@@ -45218,14 +44247,22 @@ impl DaroApp {
                                     // 结果网格只读、没有编辑器：点格子就把焦点从 SQL
                                     // 编辑器上收回，Ctrl+A / Ctrl+C 才落到网格选区上
                                     window.blur(cx);
-                                    this.query_row_press(qid, oi, rix, ev.modifiers.shift, cx);
+                                    this.query_row_press(
+                                        qid,
+                                        oi,
+                                        rix,
+                                        ev.modifiers.shift,
+                                        cx,
+                                    );
                                 }),
                             )
-                            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                                if ev.dragging() {
-                                    this.query_cell_hover(rix, 0, cx);
-                                }
-                            }))
+                            .on_mouse_move(cx.listener(
+                                move |this, ev: &MouseMoveEvent, _, cx| {
+                                    if ev.dragging() {
+                                        this.query_cell_hover(rix, 0, cx);
+                                    }
+                                },
+                            ))
                             .test_support()
                             .border_r_1()
                             .border_color(line),
@@ -45239,9 +44276,53 @@ impl DaroApp {
                             .skip(first_col)
                             .take(last_col - first_col)
                             .map(|(cix, col)| {
-                                let value = row.get(cix).cloned().unwrap_or_default();
-                                let current = cell == (rix, cix);
-                                let in_sel = sel.is_some_and(|s| s.contains(rix, cix));
+                        let value = row.get(cix).cloned().unwrap_or_default();
+                        let current = cell == (rix, cix);
+                        let in_sel = sel.is_some_and(|s| s.contains(rix, cix));
+                        div()
+                            .id(rid(&format!("qcell/{oi}/{rix}/{cix}")))
+                            .w(px(col_widths[cix]))
+                            .h_full()
+                            .flex_none()
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .when(col.numeric, |s| s.justify_end())
+                            .border_r_1()
+                            .border_color(line)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    // 同数据页：先把 SQL 编辑器的焦点收回，快捷键才落到网格
+                                    window.blur(cx);
+                                    this.query_cell_press(
+                                        qid,
+                                        oi,
+                                        rix,
+                                        cix,
+                                        ev.modifiers.shift,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                    window.blur(cx);
+                                    this.query_cell_right_press(qid, oi, rix, cix, cx);
+                                }),
+                            )
+                            // 按住左键划过：选区焦点跟手（从行首槽起拖时整行扩）
+                            .on_mouse_move(cx.listener(
+                                move |this, ev: &MouseMoveEvent, _, cx| {
+                                    if ev.dragging() {
+                                        this.query_cell_hover(rix, cix, cx);
+                                    }
+                                },
+                            ))
+                            .test_support()
+                            .child(
                                 div()
                                     .min_w_0()
                                     .max_w_full()
@@ -45262,11 +44343,7 @@ impl DaroApp {
                     })
             }))
             .when(last_row < row_count, |s| {
-                s.child(
-                    div()
-                        .flex_none()
-                        .h(px((row_count - last_row) as f32 * Q_ROW_H)),
-                )
+                s.child(div().flex_none().h(px((row_count - last_row) as f32 * Q_ROW_H)))
             });
 
         // 底条：查询结果只读，增删改按参考界面的形态占位（+ / − 常亮、✓ / ✗ 置灰），行数如实报。
@@ -45300,14 +44377,8 @@ impl DaroApp {
             .border_color(soft)
             .child(mini("add", foot_icon(ZedIcon::Plus, fg)))
             .child(mini("del", foot_icon(ZedIcon::Dash, fg)))
-            .child(mini(
-                "apply",
-                foot_icon(ZedIcon::Check, to_hsla(p.subtle_foreground)),
-            ))
-            .child(mini(
-                "revert",
-                foot_icon(ZedIcon::Close, to_hsla(p.subtle_foreground)),
-            ))
+            .child(mini("apply", foot_icon(ZedIcon::Check, to_hsla(p.subtle_foreground))))
+            .child(mini("revert", foot_icon(ZedIcon::Close, to_hsla(p.subtle_foreground))))
             .child(div().w(px(8.)))
             .child(
                 div()
@@ -45444,10 +44515,18 @@ impl DaroApp {
         else {
             return;
         };
-        let Some(conn) = self.conns.iter().find(|c| c.name == conn_name).cloned() else {
+        let Some(conn) = self
+            .conns
+            .iter()
+            .find(|c| c.name == conn_name)
+            .cloned()
+        else {
             return;
         };
-        let db = catalog::databases(&conn).get(db_ix).copied().unwrap_or("");
+        let db = catalog::databases(&conn)
+            .get(db_ix)
+            .copied()
+            .unwrap_or("");
         let schema = catalog::schemas(&conn, db)
             .get(schema_ix)
             .copied()
@@ -45642,8 +44721,46 @@ impl DaroApp {
                 })
                 .test_support(),
             )
-            // 「通过 AI 新建表」入口已隐藏：该功能尚未实现，只在菜单里留占位
-            // 会造成「点了没反应」。等 AI 建表能落到设计器模型后再恢复。
+            .when(cat == 0, |s| {
+                // 状态跟「新建表」同口径：没有库 / 模式上下文时一起置灰。
+                // 入口本身是 Ent 占位（可点弹「敬请期待」），但不能比真入口还亮。
+                let can_ai = has_ctx;
+                s.child(
+                    h_flex()
+                        .id("act-ai")
+                        .h(px(22.))
+                        .px(px(4.))
+                        .gap(px(4.))
+                        .items_center()
+                        .rounded(px(3.))
+                        .aria_label("通过 AI 新建表")
+                        .when(can_ai, |s| {
+                            s.cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    ent_coming_soon(this.dark, cx);
+                                }))
+                        })
+                        .opacity(if can_ai { 1. } else { 0.45 })
+                        .test_support()
+                        .child(art::icon(
+                            art::Glyph::AiTable,
+                            16.,
+                            if can_ai { to_hsla(0xe08a3c) } else { muted },
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if can_ai { fg } else { muted })
+                                .child("通过 AI 新建表"),
+                        )
+                        .child(
+                            Icon::new(ZedIcon::ChevronDown)
+                                .with_size(px(9.))
+                                .text_color(muted),
+                        ),
+                )
+            })
             .child(
                 action_item(
                     "act-delete",
@@ -45774,7 +44891,9 @@ impl DaroApp {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.obj_search_open = false;
                                     if let Some(input) = this.obj_search_input.clone() {
-                                        input.update(cx, |s, cx| s.set_value("", window, cx));
+                                        input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx)
+                                        });
                                     }
                                     this.obj_query.clear();
                                     // 输入框随收起退场，得先把焦点交还，
@@ -45811,11 +44930,12 @@ impl DaroApp {
                         }
                         cx.notify();
                     }))
-                    .child(div().mr(px(6.)).flex_none().child(art::icon(
-                        art::Glyph::Asset("BTN_SEARCH"),
-                        15.,
-                        muted,
-                    )))
+                    .child(
+                        div()
+                            .mr(px(6.))
+                            .flex_none()
+                            .child(art::icon(art::Glyph::Asset("BTN_SEARCH"), 15., muted)),
+                    )
                     .test_support(),
             );
         }
@@ -45832,7 +44952,9 @@ impl DaroApp {
         let multi = self
             .obj_multi
             .as_ref()
-            .filter(|(p, items)| *p == path && self.sel.obj().is_some_and(|o| items.contains(&o)))
+            .filter(|(p, items)| {
+                *p == path && self.sel.obj().is_some_and(|o| items.contains(&o))
+            })
             .map(|(_, items)| items.clone())
             .unwrap_or_default();
         let snap = ObjectsSnap {
@@ -45883,7 +45005,8 @@ impl DaroApp {
         // offset 在不同滚动容器里符号不一致（树用负值定位、网格用正值），
         // 取幅度才是「已经滚过多少像素」。
         let off = self.object_scroll.offset().y.as_f32().abs();
-        let (first, last) = visible_row_window(off, 0., LIST_ROW_H, self.viewport_h, total);
+        let (first, last) =
+            visible_row_window(off, 0., LIST_ROW_H, self.viewport_h, total);
 
         let mut rows: Vec<AnyElement> = visible[first..last]
             .iter()
@@ -45961,7 +45084,11 @@ impl DaroApp {
             })
             .children(rows)
             .when(last < total, |s| {
-                s.child(div().flex_none().h(px((total - last) as f32 * LIST_ROW_H)))
+                s.child(
+                    div()
+                        .flex_none()
+                        .h(px((total - last) as f32 * LIST_ROW_H)),
+                )
             })
     }
 
@@ -46056,12 +45183,10 @@ impl DaroApp {
 
     /// 右栏 DDL 页只对真库的表对象成立（演示连接只给假数据，没有可读的 DDL）。
     fn info_ddl_capable(&self) -> bool {
-        matches!(
-            self.sel,
-            Act::Obj(_, _, _, 0, _) | Act::Col(_, _, _, 0, _, _)
-        ) && self
-            .sel_conn_ix()
-            .is_some_and(|c| backend::is_real(self.conns[c].kind))
+        matches!(self.sel, Act::Obj(_, _, _, 0, _) | Act::Col(_, _, _, 0, _, _))
+            && self
+                .sel_conn_ix()
+                .is_some_and(|c| backend::is_real(self.conns[c].kind))
     }
 
     /// DDL 缓存 key 用名字而不是下标：连接改名 / 目录重排后旧缓存自然失效，
@@ -46205,7 +45330,10 @@ impl DaroApp {
         let Some((key, tg, schema, table)) = self.info_ddl_job() else {
             return;
         };
-        if self.info_deps[slot].as_ref().is_some_and(|d| d.key == key) {
+        if self.info_deps[slot]
+            .as_ref()
+            .is_some_and(|d| d.key == key)
+        {
             return;
         }
         // 换了表：上一张表的折叠态不再有意义
@@ -46245,7 +45373,10 @@ impl DaroApp {
         res: Result<Vec<DependentObject>, String>,
         cx: &mut Context<Self>,
     ) {
-        if !self.info_deps[slot].as_ref().is_some_and(|d| d.key == key) {
+        if !self.info_deps[slot]
+            .as_ref()
+            .is_some_and(|d| d.key == key)
+        {
             return;
         }
         self.info_deps[slot] = Some(InfoDeps {
@@ -46300,7 +45431,13 @@ impl DaroApp {
                         this.snip_tag_menu_open = false;
                         cx.notify();
                     }))
-                    .child(div().flex_1().text_size(px(12.)).text_color(fg).child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(fg)
+                            .child(name),
+                    )
                     .when(selected, |s| {
                         s.child(
                             Icon::new(ZedIcon::Check)
@@ -46353,10 +45490,18 @@ impl DaroApp {
                                             .child(item.title),
                                     )
                                     .child(
-                                        div().text_size(px(11.)).text_color(subtle).child(item.tag),
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(subtle)
+                                            .child(item.tag),
                                     ),
                             )
-                            .child(div().text_size(px(12.)).text_color(muted).child(item.desc)),
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(muted)
+                                    .child(item.desc),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -46391,12 +45536,9 @@ impl DaroApp {
                         .text_color(muted),
                 )
                 .child(
-                    div().flex_1().child(
-                        Input::new(&input)
-                            .h(px(24.))
-                            .appearance(false)
-                            .bordered(false),
-                    ),
+                    div()
+                        .flex_1()
+                        .child(Input::new(&input).h(px(24.)).appearance(false).bordered(false)),
                 )
                 .into_any_element()
         });
@@ -46431,7 +45573,11 @@ impl DaroApp {
                                 this.snip_tag_menu_open = false;
                                 cx.notify();
                             }))
-                            .child(art::icon(art::Glyph::Asset("OV_Information"), 15., muted)),
+                            .child(art::icon(
+                                art::Glyph::Asset("OV_Information"),
+                                15.,
+                                muted,
+                            )),
                     )
                     .child(
                         h_flex()
@@ -46495,18 +45641,19 @@ impl DaroApp {
                             .justify_between()
                             .rounded(px(3.))
                             .border_1()
-                            .border_color(if self.snip_tag_menu_open {
-                                accent
-                            } else {
-                                soft
-                            })
+                            .border_color(if self.snip_tag_menu_open { accent } else { soft })
                             .bg(bg)
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.snip_tag_menu_open = !this.snip_tag_menu_open;
                                 cx.notify();
                             }))
-                            .child(div().text_size(px(12.)).text_color(fg).child(tag_label))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(fg)
+                                    .child(tag_label),
+                            )
                             .child(
                                 Icon::new(ZedIcon::ChevronDown)
                                     .with_size(px(11.))
@@ -46654,12 +45801,7 @@ impl DaroApp {
                 };
                 ctx_rows.push(
                     v_flex()
-                        .child(source_row(
-                            art::Glyph::Conn(conn.kind),
-                            &conn.name,
-                            fg,
-                            subtle,
-                        ))
+                        .child(source_row(art::Glyph::Conn(conn.kind), &conn.name, fg, subtle))
                         .child(source_row(
                             art::Glyph::Db,
                             self.sel_db_name().unwrap_or(&conn.database),
@@ -46689,8 +45831,7 @@ impl DaroApp {
             }
             Card::Db(db) => {
                 ctx_rows.push(
-                    source_row(art::Glyph::Conn(conn.kind), &conn.name, fg, subtle)
-                        .into_any_element(),
+                    source_row(art::Glyph::Conn(conn.kind), &conn.name, fg, subtle).into_any_element(),
                 );
                 for (label, value) in [
                     ("OID", "43604".to_string()),
@@ -46708,12 +45849,7 @@ impl DaroApp {
             Card::Schema(_) => {
                 ctx_rows.push(
                     v_flex()
-                        .child(source_row(
-                            art::Glyph::Conn(conn.kind),
-                            &conn.name,
-                            fg,
-                            subtle,
-                        ))
+                        .child(source_row(art::Glyph::Conn(conn.kind), &conn.name, fg, subtle))
                         .child(source_row(
                             art::Glyph::Db,
                             self.sel_db_name().unwrap_or(&conn.database),
@@ -46748,7 +45884,10 @@ impl DaroApp {
                 for (label, value) in [
                     ("活动配置文件", "主要配置文件".to_string()),
                     ("服务器版本", "180003".to_string()),
-                    ("会话", if conn.connected { "2" } else { "0" }.to_string()),
+                    (
+                        "会话",
+                        if conn.connected { "2" } else { "0" }.to_string(),
+                    ),
                     ("主机", conn.host.clone()),
                     ("端口", conn.port.to_string()),
                     ("初始数据库", conn.database.clone()),
@@ -46762,11 +45901,7 @@ impl DaroApp {
                     ),
                     (
                         "设置位置",
-                        format!(
-                            "C:\\Users\\{}\\Documents\\daro-rs\\{}",
-                            "Sprin",
-                            conn.kind.label()
-                        ),
+                        format!("C:\\Users\\{}\\Documents\\daro-rs\\{}", "Sprin", conn.kind.label()),
                     ),
                     ("备注", "--".to_string()),
                 ] {
@@ -47042,11 +46177,11 @@ impl DaroApp {
                 this.info_page = 2 + slot;
                 cx.notify();
             }))
-            .child(Icon::new(icon).with_size(px(15.)).text_color(if selected {
-                accent
-            } else {
-                muted
-            }))
+            .child(
+                Icon::new(icon)
+                    .with_size(px(15.))
+                    .text_color(if selected { accent } else { muted }),
+            )
             .into_any_element()
     }
 
@@ -47086,7 +46221,9 @@ impl DaroApp {
             Some(InfoDdlState::Ready(sql)) if !sql.trim().is_empty() => sql,
             Some(InfoDdlState::Ready(_)) => return message("没有可显示的 DDL。".to_string()),
             Some(InfoDdlState::Error(e)) => return message(format!("读取 DDL 失败：{e}")),
-            Some(InfoDdlState::Loading) | None => return message("正在载入 DDL…".to_string()),
+            Some(InfoDdlState::Loading) | None => {
+                return message("正在载入 DDL…".to_string())
+            }
         };
         let lines: Vec<&str> = sql.lines().collect();
         let w = sql_preview::code_lines_w(&lines, 0.);
@@ -47128,11 +46265,7 @@ impl DaroApp {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
                     }))
-                    .child(art::icon(
-                        art::Glyph::Asset("BTN_COPY_TO_CLIPBOARD"),
-                        15.,
-                        accent,
-                    )),
+                    .child(art::icon(art::Glyph::Asset("BTN_COPY_TO_CLIPBOARD"), 15., accent)),
             )
             .into_any_element()
     }
@@ -47175,7 +46308,9 @@ impl DaroApp {
             Some(InfoDepsState::Ready(list)) if !list.is_empty() => list,
             Some(InfoDepsState::Ready(_)) => return message("没有依赖对象。".to_string()),
             Some(InfoDepsState::Error(e)) => return message(format!("读取依赖失败：{e}")),
-            Some(InfoDepsState::Loading) | None => return message("正在载入依赖…".to_string()),
+            Some(InfoDepsState::Loading) | None => {
+                return message("正在载入依赖…".to_string())
+            }
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         self.dep_tree_rows(list, 0, fg, muted, accent, hover, cx, &mut rows);
@@ -47295,8 +46430,9 @@ impl DaroApp {
                 .child(text)
                 .into_any_element()
         };
-        let icon =
-            |name: ZedIcon, color: Hsla| -> AnyElement { art::icon(name.into(), 15., color) };
+        let icon = |name: ZedIcon, color: Hsla| -> AnyElement {
+            art::icon(name.into(), 15., color)
+        };
         match kind {
             "SEQUENCE" => badge("123", accent),
             "INDEX" | "COLLATION" => badge("A-Z", accent),
@@ -47338,15 +46474,9 @@ impl DaroApp {
         let designer = self.active_table().filter(|t| t.design).and_then(|t| {
             t.dstate.as_ref().map(|d| {
                 let extra = match d.sub {
-                    1 => Some((
-                        "索引数",
-                        d.indexes.iter().filter(|i| !design_index_blank(i)).count(),
-                    )),
+                    1 => Some(("索引数", d.indexes.iter().filter(|i| !design_index_blank(i)).count())),
                     // 种子空行不算（参考图 0 条外键时显示 外键数: 0）
-                    2 => Some((
-                        "外键数",
-                        d.fks.iter().filter(|f| !design_fk_blank(f)).count(),
-                    )),
+                    2 => Some(("外键数", d.fks.iter().filter(|f| !design_fk_blank(f)).count())),
                     // 种子空行不算（参考图 0 条唯一键时显示 唯一键数: 0）
                     3 => Some((
                         "唯一键数",
@@ -47362,20 +46492,13 @@ impl DaroApp {
                         "排除数",
                         d.excludes
                             .iter()
-                            .filter(|e| !(e.name.trim().is_empty() && e.elements.trim().is_empty()))
+                            .filter(|e| {
+                                !(e.name.trim().is_empty() && e.elements.trim().is_empty())
+                            })
                             .count(),
                     )),
-                    6 => Some((
-                        "规则数",
-                        d.rules.iter().filter(|r| !design_rule_blank(r)).count(),
-                    )),
-                    7 => Some((
-                        "触发器数",
-                        d.triggers
-                            .iter()
-                            .filter(|t| !design_trigger_blank(t))
-                            .count(),
-                    )),
+                    6 => Some(("规则数", d.rules.iter().filter(|r| !design_rule_blank(r)).count())),
+                    7 => Some(("触发器数", d.triggers.iter().filter(|t| !design_trigger_blank(t)).count())),
                     _ => None,
                 };
                 (d.cols.len(), extra)
@@ -47451,10 +46574,13 @@ impl DaroApp {
                         ),
                 )
             })
-            .when_some(designer.filter(|(_, e)| e.is_none()), |s, _| {
-                // 没有对应集合的子页：后面留空（面包屑只给非设计页签用）
-                s.child(div().flex_1())
-            })
+            .when_some(
+                designer.filter(|(_, e)| e.is_none()),
+                |s, _| {
+                    // 没有对应集合的子页：后面留空（面包屑只给非设计页签用）
+                    s.child(div().flex_1())
+                },
+            )
             .when(designer.is_none() && !has_sql, |s| {
                 s.child(
                     h_flex()
@@ -47742,21 +46868,13 @@ fn tree_row(
     // 包 test_support 会改掉返回类型），点标签等同点这一行。
     let label_id = ElementId::Name(format!("{row_id}~").into());
     let caret_action = match action {
-        a @ (Act::Group(_)
-        | Act::Conn(_)
-        | Act::Db(_, _)
-        | Act::Schema(_, _, _)
-        | Act::Cat(_, _, _, _)
-        | Act::Obj(_, _, _, _, _)
+        a @ (Act::Group(_) | Act::Conn(_) | Act::Db(_, _) | Act::Schema(_, _, _)
+        | Act::Cat(_, _, _, _) | Act::Obj(_, _, _, _, _)
         | Act::ObjGroup(_, _, _, _, _, _)) => Some(a),
         Act::Col(_, _, _, _, _, _) | Act::Sub(_, _, _, _, _, _, _) | Act::Root => None,
     };
     // 搜索态 / 未连接的连接行不渲染三角，也就不留下看不见的折叠点击区
-    let caret_action = if caret_icon.is_some() {
-        caret_action
-    } else {
-        None
-    };
+    let caret_action = if caret_icon.is_some() { caret_action } else { None };
     h_flex()
         .id(row_id)
         // Zed `ListItem`（project panel 档）：整行铺底不带 inset，行内 `px(Base06)` 6、
@@ -47980,11 +47098,7 @@ enum DropJob {
     /// 删库：连接下标 + 库名。
     Db { c: usize, db: String },
     /// 删模式：连接下标 + 库名 + 模式名。
-    Schema {
-        c: usize,
-        db: String,
-        schema: String,
-    },
+    Schema { c: usize, db: String, schema: String },
 }
 
 impl DropJob {
@@ -48154,8 +47268,7 @@ fn tree_blank_menu(
     } else {
         menu = menu.item(mi("粘贴").disabled(true));
     }
-    menu.separator()
-        .item(refresh_item(me.clone(), RefreshTarget::All))
+    menu.separator().item(refresh_item(me.clone(), RefreshTarget::All))
 }
 
 /// 表头类型行的小图标（参考界面同款灰度三态）：数值「#」、字符串「ABC」
@@ -48284,27 +47397,23 @@ fn file_bar_menu(
             .item(PopupMenuItem::new("连接...").on_click(move |_, _, cx| {
                 ncx_import_dialog::open_ncx_import(me_imp.clone(), dark, cx);
             }))
-            .item(
-                PopupMenuItem::new("SQL 文件...").on_click(move |_, window, cx| {
-                    me_open.update(cx, |a, cx| a.open_sql_file_in_editor(window, cx));
-                }),
-            )
-            .item(
-                PopupMenuItem::new("运行 SQL 文件...").on_click(move |_, _, cx| {
-                    me_run.update(cx, |a, cx| a.query_run_file_active(cx));
-                }),
-            );
+            .item(PopupMenuItem::new("SQL 文件...").on_click(move |_, window, cx| {
+                me_open.update(cx, |a, cx| a.open_sql_file_in_editor(window, cx));
+            }))
+            .item(PopupMenuItem::new("运行 SQL 文件...").on_click(move |_, _, cx| {
+                me_run.update(cx, |a, cx| a.query_run_file_active(cx));
+            }));
         // 默认程序只能由用户在系统对话框里选定，这里只把 daro 登记成候选并
         // 打开那个对话框；勾「始终」之后，双击 .sql 就归系统记住。
         #[cfg(target_os = "windows")]
         {
-            sub = sub.item(PopupMenuItem::new("设置 .sql 默认打开方式...").on_click(
-                move |_, _, cx| {
+            sub = sub.item(
+                PopupMenuItem::new("设置 .sql 默认打开方式...").on_click(move |_, _, cx| {
                     if let Err(e) = sql_assoc::ask_default_app() {
                         prompt_dialog::open_notice(dark, "设置默认打开方式", e, cx);
                     }
-                },
-            ));
+                }),
+            );
         }
         sub
     });
@@ -48319,24 +47428,22 @@ fn file_bar_menu(
         for sq in &sqs {
             let me_open = me_saved.clone();
             let saved = sq.clone();
-            sub = sub.item(
-                PopupMenuItem::new(sq.name.clone()).on_click(move |_, window, cx| {
-                    me_open.update(cx, |a, cx| a.open_saved_query(saved.clone(), window, cx));
-                }),
-            );
+            sub = sub.item(PopupMenuItem::new(sq.name.clone()).on_click(move |_, window, cx| {
+                me_open.update(cx, |a, cx| a.open_saved_query(saved.clone(), window, cx));
+            }));
         }
         sub = sub.separator();
         for sq in &sqs {
             let me_del = me_saved.clone();
             let key = sq.key();
-            sub = sub.item(PopupMenuItem::new(format!("删除：{}", sq.name)).on_click(
-                move |_, _, cx| {
+            sub = sub.item(
+                PopupMenuItem::new(format!("删除：{}", sq.name)).on_click(move |_, _, cx| {
                     me_del.update(cx, |a, cx| {
                         a.delete_saved_query(&key);
                         cx.notify();
                     });
-                },
-            ));
+                }),
+            );
         }
         sub
     });
@@ -48347,30 +47454,20 @@ fn file_bar_menu(
         menu = menu.separator();
         menu = menu.item(PopupMenuItem::new("保存").action(Box::new(Save)));
         let qid = me.read(cx).active_query_id();
-        menu = menu.item(wired_item(
-            &me,
-            "另存为...",
-            qid.is_some(),
-            move |app, cx| {
-                if let Some(qid) = qid {
-                    app.query_save_as(qid, cx);
-                }
-            },
-        ));
+        menu = menu.item(wired_item(&me, "另存为...", qid.is_some(), move |app, cx| {
+            if let Some(qid) = qid {
+                app.query_save_as(qid, cx);
+            }
+        }));
         menu = menu.label("另存为外部文件...");
 
         menu = menu.separator();
         let export = me.read(cx).active_export_result();
-        menu = menu.item(wired_item(
-            &me,
-            "导出结果...",
-            export.is_some(),
-            move |app, cx| {
-                if let Some((qid, oi)) = export {
-                    app.query_export_result(qid, oi, cx);
-                }
-            },
-        ));
+        menu = menu.item(wired_item(&me, "导出结果...", export.is_some(), move |app, cx| {
+            if let Some((qid, oi)) = export {
+                app.query_export_result(qid, oi, cx);
+            }
+        }));
     }
 
     // 导入 / 导出连接：两种上下文都有，「刚打开」截图里就是这两行。
@@ -48388,8 +47485,9 @@ fn file_bar_menu(
     menu = menu.item(ent_item(&me, "管理云..."));
 
     menu = menu.separator();
-    menu =
-        menu.item(PopupMenuItem::new("关闭窗口").on_click(|_, window, _| window.remove_window()));
+    menu = menu.item(
+        PopupMenuItem::new("关闭窗口").on_click(|_, window, _| window.remove_window()),
+    );
     // 没有页签可关＝置灰（参考界面刚打开的截图这行就是灰的）。
     menu = menu.item(
         PopupMenuItem::new("关闭选项卡")
@@ -48537,22 +47635,13 @@ fn edit_bar_menu(
     let quoted = editor.clone();
     menu = menu.submenu("含引号复制", window, cx, move |sub, _, _| {
         let mut sub = sub;
-        for (label, quote) in [
-            ("单引号 '…'", '\''),
-            ("双引号 \"…\"", '"'),
-            ("反引号 `…`", '`'),
-        ] {
+        for (label, quote) in [("单引号 '…'", '\''), ("双引号 \"…\"", '"'), ("反引号 `…`", '`')] {
             sub = sub.item(quote_copy_item(quoted.clone(), label, quote, !has_sel));
         }
         sub
     });
     if let Some(input) = editor.as_ref() {
-        menu = menu.item(input_action_item(
-            input.clone(),
-            "粘贴",
-            ed::Paste,
-            !has_clip,
-        ));
+        menu = menu.item(input_action_item(input.clone(), "粘贴", ed::Paste, !has_clip));
     } else {
         menu = menu.item(PopupMenuItem::new("粘贴").action(Box::new(GridPaste)));
     }
@@ -48592,11 +47681,8 @@ fn edit_bar_menu(
 
     menu = menu.separator();
     let completions = editor.clone();
-    menu = menu.submenu(
-        "代码补全",
-        window,
-        cx,
-        move |sub, _, _| match completions.as_ref() {
+    menu = menu.submenu("代码补全", window, cx, move |sub, _, _| {
+        match completions.as_ref() {
             Some(input) => sub.item(input_action_item(
                 input.clone(),
                 "显示代码补全",
@@ -48604,8 +47690,8 @@ fn edit_bar_menu(
                 false,
             )),
             None => sub.item(todo_item("显示代码补全")),
-        },
-    );
+        }
+    });
     menu.label("创建片段")
 }
 
@@ -48658,20 +47744,16 @@ fn quote_copy_item(
     quote: char,
     disabled: bool,
 ) -> PopupMenuItem {
-    PopupMenuItem::new(label)
-        .disabled(disabled)
-        .on_click(move |_, _, cx| {
-            let Some(input) = target.as_ref() else {
-                return;
-            };
-            let text = input.read(cx).selected_text().to_string();
-            if text.is_empty() {
-                return;
-            }
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
-                "{quote}{text}{quote}"
-            )));
-        })
+    PopupMenuItem::new(label).disabled(disabled).on_click(move |_, _, cx| {
+        let Some(input) = target.as_ref() else {
+            return;
+        };
+        let text = input.read(cx).selected_text().to_string();
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{quote}{text}{quote}")));
+    })
 }
 
 /// 「查看 ▸ 导航窗格」子菜单：只有「显示导航窗格」是真开关（和状态栏那枚共用
@@ -48783,18 +47865,20 @@ fn view_bar_menu(
         // 列表＝对象面板的列表视图（和「显示 ▸」那三档同一份 list_view）。
         // 截图这里只有「列表」一档带圆点，大型图标没进这栏，所以点它只往列表切。
         let me_list = me.clone();
-        menu = menu.item(PopupMenuItem::new("列表").checked(list_view).on_click(
-            move |_, _, cx| {
-                me_list.update(cx, |this, cx| {
-                    if this.list_view {
-                        return;
-                    }
-                    this.list_view = true;
-                    this.save();
-                    cx.notify();
-                });
-            },
-        ));
+        menu = menu.item(
+            PopupMenuItem::new("列表")
+                .checked(list_view)
+                .on_click(move |_, _, cx| {
+                    me_list.update(cx, |this, cx| {
+                        if this.list_view {
+                            return;
+                        }
+                        this.list_view = true;
+                        this.save();
+                        cx.notify();
+                    });
+                }),
+        );
         menu = menu.item(ent_item(&me, "详细信息"));
         // ER 图表 / 隐藏对象组 / 选择列 / 显示隐藏的项目 / 显示表配置文件：本体
         // 都没做，留死标签；「排序 ▸」截图只拍到箭头，子项等实测再补。
@@ -48835,11 +47919,13 @@ fn view_bar_menu(
             for (i, label, _) in tabs {
                 let active = pane == i;
                 let me_pane = me_result.clone();
-                sub = sub.item(PopupMenuItem::new(label).checked(active).on_click(
-                    move |_, _, cx| {
-                        me_pane.update(cx, |this, cx| this.query_set_pane(i, cx));
-                    },
-                ));
+                sub = sub.item(
+                    PopupMenuItem::new(label)
+                        .checked(active)
+                        .on_click(move |_, _, cx| {
+                            me_pane.update(cx, |this, cx| this.query_set_pane(i, cx));
+                        }),
+                );
             }
         }
         sub = sub
@@ -48969,7 +48055,9 @@ fn format_bar_menu(
             (Some(up), Some(down)) => sub
                 .item(input_action_item(up, "增加缩排", ed::Indent, false))
                 .item(input_action_item(down, "减少缩排", ed::Outdent, false)),
-            _ => sub.item(todo_item("增加缩排")).item(todo_item("减少缩排")),
+            _ => sub
+                .item(todo_item("增加缩排"))
+                .item(todo_item("减少缩排")),
         }
     });
     // 注释 ▸ / 转换大小写 ▸ / 重构 ▸ 只有箭头进了截图，正文没有——留占位，别猜。
@@ -49074,42 +48162,41 @@ fn favorites_bar_menu(
     let slots_clear = slots.clone();
     let me_clear = me.clone();
     let me_clear_all = me.clone();
-    menu.separator()
-        .submenu("清除收藏夹", window, cx, move |sub, _, _| {
-            let mut sub = sub;
-            let mut any = false;
-            for (ix, fav) in slots_clear.iter().enumerate() {
-                let Some(fav) = fav else { continue };
-                any = true;
-                let me = me_clear.clone();
-                sub = sub.item(
-                    mi_with_id(
-                        format!("{}. {}", ix + 1, fav.name),
-                        Some(rid(&format!("fav-menu/clear-{ix}"))),
-                    )
-                    .on_click(move |_, window, cx| {
-                        let me = me.clone();
-                        window.defer(cx, move |_window, cx| {
-                            me.update(cx, |app, _| app.clear_favorite(ix));
-                        });
-                    }),
-                );
-            }
-            if !any {
-                return sub.item(mi("（无收藏）").disabled(true));
-            }
-            let me = me_clear_all.clone();
-            sub.separator().item(
-                mi_with_id("全部清除", Some(rid("fav-menu/clear-all"))).on_click(
-                    move |_, window, cx| {
-                        let me = me.clone();
-                        window.defer(cx, move |_window, cx| {
-                            me.update(cx, |app, _| app.clear_all_favorites());
-                        });
-                    },
-                ),
-            )
-        })
+    menu.separator().submenu("清除收藏夹", window, cx, move |sub, _, _| {
+        let mut sub = sub;
+        let mut any = false;
+        for (ix, fav) in slots_clear.iter().enumerate() {
+            let Some(fav) = fav else { continue };
+            any = true;
+            let me = me_clear.clone();
+            sub = sub.item(
+                mi_with_id(
+                    format!("{}. {}", ix + 1, fav.name),
+                    Some(rid(&format!("fav-menu/clear-{ix}"))),
+                )
+                .on_click(move |_, window, cx| {
+                    let me = me.clone();
+                    window.defer(cx, move |_window, cx| {
+                        me.update(cx, |app, _| app.clear_favorite(ix));
+                    });
+                }),
+            );
+        }
+        if !any {
+            return sub.item(mi("（无收藏）").disabled(true));
+        }
+        let me = me_clear_all.clone();
+        sub.separator().item(
+            mi_with_id("全部清除", Some(rid("fav-menu/clear-all"))).on_click(
+                move |_, window, cx| {
+                    let me = me.clone();
+                    window.defer(cx, move |_window, cx| {
+                        me.update(cx, |app, _| app.clear_all_favorites());
+                    });
+                },
+            ),
+        )
+    })
 }
 
 /// 顶栏「工具」菜单，照参考界面截图逐行：数据传输 / 数据生成 / 数据脱敏 /
@@ -49133,16 +48220,20 @@ fn tools_bar_menu(
         .label("数据脱敏...")
         .label("数据字典...")
         .label("数据同步...")
-        .item(PopupMenuItem::new("结构同步...").on_click(move |_, _, cx| {
-            let dark = me_struct.read(cx).dark;
-            let _ = structure_compare::open_structure_compare(me_struct.clone(), dark, cx);
-        }))
-        .item(PopupMenuItem::new("命令列界面...").on_click({
-            let target = me.clone();
-            move |_, _, cx| {
-                target.update(cx, |a, cx| a.open_cli(None, cx));
-            }
-        }))
+        .item(
+            PopupMenuItem::new("结构同步...").on_click(move |_, _, cx| {
+                let dark = me_struct.read(cx).dark;
+                let _ = structure_compare::open_structure_compare(me_struct.clone(), dark, cx);
+            }),
+        )
+        .item(
+            PopupMenuItem::new("命令列界面...").on_click({
+                let target = me.clone();
+                move |_, _, cx| {
+                    target.update(cx, |a, cx| a.open_cli(None, cx));
+                }
+            }),
+        )
         .submenu("服务器监控", window, cx, |sub, _, _| {
             sub.label("（子菜单内容待截图核对）")
         })
@@ -49166,12 +48257,10 @@ fn app_menu(
     let me_icons = me.clone();
     menu.item(PopupMenuItem::new("设置...").action(Box::new(OpenOptions)))
         // 右上角直接开主题清单，和「查看 ▸ 显示 ▸ 选择主题...」同一个窗
-        .item(
-            PopupMenuItem::new("主题...").on_click(move |_, window, cx| {
-                let dark = me_theme.read(cx).dark;
-                theme_dialog::open_theme_dialog(me_theme.clone(), dark, window, cx);
-            }),
-        )
+        .item(PopupMenuItem::new("主题...").on_click(move |_, window, cx| {
+            let dark = me_theme.read(cx).dark;
+            theme_dialog::open_theme_dialog(me_theme.clone(), dark, window, cx);
+        }))
         .item(PopupMenuItem::new("扩展...").action(Box::new(OpenExtensions)))
         .submenu("图标主题", window, cx, move |sub, _, cx| {
             icon_theme_submenu(sub, &me_icons, cx)
@@ -49248,14 +48337,16 @@ fn panel_layout_submenu(
 /// 顶栏「窗口」菜单（参考界面：最小化 / 全屏 ─ 关闭所有选项卡）。
 /// 「关闭选项卡」按截图归文件菜单，这里不重复挂。
 fn window_bar_menu(menu: PopupMenu, window: &mut Window) -> PopupMenu {
-    menu.item(PopupMenuItem::new("最小化").on_click(|_, window, _| window.minimize_window()))
-        .item(
-            PopupMenuItem::new("全屏")
-                .checked(window.is_fullscreen())
-                .on_click(|_, window, _| window.toggle_fullscreen()),
-        )
-        .separator()
-        .item(PopupMenuItem::new("关闭所有选项卡").action(Box::new(CloseAllTabs)))
+    menu.item(
+        PopupMenuItem::new("最小化").on_click(|_, window, _| window.minimize_window()),
+    )
+    .item(
+        PopupMenuItem::new("全屏")
+            .checked(window.is_fullscreen())
+            .on_click(|_, window, _| window.toggle_fullscreen()),
+    )
+    .separator()
+    .item(PopupMenuItem::new("关闭所有选项卡").action(Box::new(CloseAllTabs)))
 }
 
 /// 顶栏「帮助」菜单，只保留三条真实落点的项：
@@ -49270,19 +48361,22 @@ fn help_bar_menu(
     _cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let me_update = me.clone();
-    menu.item(
-        PopupMenuItem::new("提供 daro 反馈意见...").on_click(|_, _, _cx| {
-            crate::about_dialog::open_issue_tracker();
-        }),
-    )
-    .separator()
-    .item(PopupMenuItem::new("检查更新...").on_click(move |_, _, cx| {
-        update_dialog::open_center(me_update.clone(), dark, cx);
-    }))
-    .separator()
-    .item(PopupMenuItem::new("关于...").on_click(move |_, _, cx| {
-        about_dialog::open_daro_about(dark, cx);
-    }))
+    menu
+        .item(
+            PopupMenuItem::new("提供 daro 反馈意见...").on_click(|_, _, _cx| {
+                crate::about_dialog::open_issue_tracker();
+            }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("检查更新...").on_click(move |_, _, cx| {
+                update_dialog::open_center(me_update.clone(), dark, cx);
+            }),
+        )
+        .separator()
+        .item(PopupMenuItem::new("关于...").on_click(move |_, _, cx| {
+            about_dialog::open_daro_about(dark, cx);
+        }))
 }
 
 /// 顶栏「表」菜单（参考界面：激活表数据页签时出现）。条目照实测：
@@ -49300,20 +48394,24 @@ fn table_bar_menu(
 
     let me_design = me.clone();
     menu = menu.item(
-        mi_with_id("设计表...", Some(rid("table-menu/design"))).on_click(move |_, window, cx| {
-            me_design.update(cx, |app, cx| {
-                if let Some(act) = app.active_object_act() {
-                    app.open_designer(act, window, cx);
-                }
-            });
-        }),
+        mi_with_id("设计表...", Some(rid("table-menu/design"))).on_click(
+            move |_, window, cx| {
+                me_design.update(cx, |app, cx| {
+                    if let Some(act) = app.active_object_act() {
+                        app.open_designer(act, window, cx);
+                    }
+                });
+            },
+        ),
     );
 
     let me_query = me.clone();
     menu = menu.item(
-        mi_with_id("查询表...", Some(rid("table-menu/query"))).on_click(move |_, window, cx| {
-            me_query.update(cx, |app, cx| app.query_active_table(window, cx));
-        }),
+        mi_with_id("查询表...", Some(rid("table-menu/query"))).on_click(
+            move |_, window, cx| {
+                me_query.update(cx, |app, cx| app.query_active_table(window, cx));
+            },
+        ),
     );
 
     menu = menu.separator();
@@ -49322,11 +48420,9 @@ fn table_bar_menu(
     menu = menu.submenu("筛选", window, cx, move |sub, _, _| {
         let me_add = me_filter.clone();
         let me_clear = me_filter.clone();
-        sub.item(
-            PopupMenuItem::new("添加筛选条件").on_click(move |_, _, cx| {
-                me_add.update(cx, |app, cx| app.grid_menu_open_filter(true, cx));
-            }),
-        )
+        sub.item(PopupMenuItem::new("添加筛选条件").on_click(move |_, _, cx| {
+            me_add.update(cx, |app, cx| app.grid_menu_open_filter(true, cx));
+        }))
         .item(PopupMenuItem::new("清除筛选").on_click(move |_, _, cx| {
             me_clear.update(cx, |app, cx| app.filter_clear(cx));
         }))
@@ -49369,17 +48465,7 @@ fn table_bar_menu(
     );
 
     menu = menu.separator();
-    {
-        let target = me.clone();
-        menu = menu.item(
-            mi_with_id("AI 自动填充...", Some(rid("table-menu/ai-fill"))).on_click(
-                move |_, _, cx| {
-                    let dark = target.read(cx).dark;
-                    ai_dialog::open_ai_fill(dark, cx);
-                },
-            ),
-        );
-    }
+    menu = menu.item(ent_item(&me, "AI 自动填充..."));
     menu = menu.separator();
 
     let me_refresh = me.clone();
@@ -49413,9 +48499,12 @@ fn query_bar_menu(
             .unwrap_or((false, false, false))
     };
 
-    menu = menu.item(mi_with_id("运行", Some(rid("query-menu/run"))).action(Box::new(QueryRun)));
     menu = menu.item(
-        mi_with_id("运行当前语句", Some(rid("query-menu/run-stmt"))).action(Box::new(QueryRunStmt)),
+        mi_with_id("运行", Some(rid("query-menu/run"))).action(Box::new(QueryRun)),
+    );
+    menu = menu.item(
+        mi_with_id("运行当前语句", Some(rid("query-menu/run-stmt")))
+            .action(Box::new(QueryRunStmt)),
     );
     menu = menu.item(
         mi_with_id(
@@ -49442,9 +48531,11 @@ fn query_bar_menu(
     menu = menu.separator();
     let me_explain = me.clone();
     menu = menu.item(
-        mi_with_id("解释", Some(rid("query-menu/explain"))).on_click(move |_, window, cx| {
-            me_explain.update(cx, |app, cx| app.query_explain(qid, window, cx));
-        }),
+        mi_with_id("解释", Some(rid("query-menu/explain"))).on_click(
+            move |_, window, cx| {
+                me_explain.update(cx, |app, cx| app.query_explain(qid, window, cx));
+            },
+        ),
     );
     menu = menu.item(ent_item(&me, "询问 AI..."));
     let me_ai = me.clone();
@@ -49502,60 +48593,43 @@ fn grid_context_menu(
             move |menu, _, _| grid_copy_as_items(menu, me.clone())
         });
 
-        menu.item(
-            grid_value_item(
-                me.clone(),
-                snap.ident.clone(),
-                at,
-                "设置为空白字符串",
-                String::new(),
-            )
-            .disabled(read_only),
-        )
-        .item(
-            grid_value_item(
-                me.clone(),
-                snap.ident.clone(),
-                at,
-                "设置为 NULL",
-                "NULL".to_string(),
-            )
-            .disabled(read_only),
-        )
-        .item(
-            grid_value_item(
-                me.clone(),
-                snap.ident.clone(),
-                at,
-                "生成 UUID",
-                uuid_v4_text(),
-            )
-            .disabled(read_only),
-        )
+        menu.item(grid_value_item(
+            me.clone(),
+            snap.ident.clone(),
+            at,
+            "设置为空白字符串",
+            String::new(),
+        ).disabled(read_only))
+        .item(grid_value_item(
+            me.clone(),
+            snap.ident.clone(),
+            at,
+            "设置为 NULL",
+            "NULL".to_string(),
+        ).disabled(read_only))
+        .item(grid_value_item(
+            me.clone(),
+            snap.ident.clone(),
+            at,
+            "生成 UUID",
+            uuid_v4_text(),
+        ).disabled(read_only))
         .separator()
         .item(open_editor.disabled(read_only))
         .separator()
-        .item(grid_action_item(
-            &me,
-            "添加记录",
-            !read_only,
-            |app, cx| app.grid_insert_row(cx),
-        ))
-        .item(grid_action_item(
-            &me,
-            "删除记录",
-            has_rows && !read_only,
-            |app, cx| app.grid_delete_row_confirm(cx),
-        ))
+        .item(grid_action_item(&me, "添加记录", !read_only, |app, cx| {
+            app.grid_insert_row(cx)
+        }))
+        .item(grid_action_item(&me, "删除记录", has_rows && !read_only, |app, cx| {
+            app.grid_delete_row_confirm(cx)
+        }))
         .separator()
         .item(grid_action_item(&me, "复制", has_rows, |app, cx| {
             app.grid_copy(cx)
         }))
         .item(copy_name)
         .item(PopupMenuItem::submenu("复制为", copy_as).disabled(!has_rows))
-        .item(grid_action_item(&me, "粘贴", !read_only, |app, cx| {
-            app.grid_paste(cx)
-        }))
+        .item(grid_action_item(&me, "粘贴", !read_only, |app, cx| app.grid_paste(cx)))
         .item(grid_action_item(
             &me,
             "保存数据为...",
@@ -49592,12 +48666,9 @@ fn grid_context_menu(
                 .item(grid_action_item(&me, "降序", true, move |app, cx| {
                     app.grid_menu_sort(cix, Some(false), cx)
                 }))
-                .item(grid_action_item(
-                    &me,
-                    "清除排序",
-                    true,
-                    move |app, cx| app.grid_menu_sort(cix, None, cx),
-                ))
+                .item(grid_action_item(&me, "清除排序", true, move |app, cx| {
+                    app.grid_menu_sort(cix, None, cx)
+                }))
             }
         })
         .item(grid_action_item(
@@ -49679,9 +48750,7 @@ fn grid_copy_as_items(menu: PopupMenu, me: Entity<DaroApp>) -> PopupMenu {
     .item(grid_copy_as_item(me.clone(), "SELECT", |app, cx| {
         app.copy_as_select(cx)
     }))
-    .item(grid_copy_as_item(me, "HTML", |app, cx| {
-        app.copy_as_html(cx)
-    }))
+    .item(grid_copy_as_item(me, "HTML", |app, cx| app.copy_as_html(cx)))
 }
 
 fn grid_copy_as_item(
@@ -49738,22 +48807,8 @@ fn uuid_v4_text() -> String {
     let b = bytes;
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0],
-        b[1],
-        b[2],
-        b[3],
-        b[4],
-        b[5],
-        b[6],
-        b[7],
-        b[8],
-        b[9],
-        b[10],
-        b[11],
-        b[12],
-        b[13],
-        b[14],
-        b[15]
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13],
+        b[14], b[15]
     )
 }
 
@@ -49768,66 +48823,68 @@ fn designer_context_menu(
         let me_delete = me.clone();
         let me_copy = me.clone();
         let me_export_table = me.clone();
-
-        menu.item(PopupMenuItem::new("插入行").on_click(move |_, window, cx| {
-            let me = me_insert.clone();
-            window.defer(cx, move |_window, cx| {
-                me.update(cx, |this, cx| {
-                    if let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) {
-                        if let Some(ds) = tab.dstate.as_mut() {
-                            // 在当前选中行后插入一空行
-                            let insert_at = (ds.sel + 1).min(ds.cols.len());
-                            ds.cols.insert(insert_at, DesignCol::default());
-                            ds.edits.insert(insert_at, [const { None }; 7]);
-                            ds.sel = insert_at;
-                            cx.notify();
-                        }
-                    }
-                });
-            });
-        }))
-        .item(PopupMenuItem::new("删除行").on_click(move |_, window, cx| {
-            let me = me_delete.clone();
-            window.defer(cx, move |_window, cx| {
-                me.update(cx, |this, cx| {
-                    if let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) {
-                        if let Some(ds) = tab.dstate.as_mut() {
-                            if !ds.cols.is_empty() {
-                                let del_at = ds.sel.min(ds.cols.len() - 1);
-                                ds.cols.remove(del_at);
-                                ds.edits.remove(del_at);
-                                ds.sel = del_at.min(ds.cols.len().saturating_sub(1));
+        
+        menu.item(
+            PopupMenuItem::new("插入行").on_click(move |_, window, cx| {
+                let me = me_insert.clone();
+                window.defer(cx, move |_window, cx| {
+                    me.update(cx, |this, cx| {
+                        if let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) {
+                            if let Some(ds) = tab.dstate.as_mut() {
+                                // 在当前选中行后插入一空行
+                                let insert_at = (ds.sel + 1).min(ds.cols.len());
+                                ds.cols.insert(insert_at, DesignCol::default());
+                                ds.edits.insert(insert_at, [const { None }; 7]);
+                                ds.sel = insert_at;
                                 cx.notify();
                             }
                         }
-                    }
+                    });
                 });
-            });
-        }))
-        .item(PopupMenuItem::new("复制行").on_click(move |_, window, cx| {
-            let me = me_copy.clone();
-            window.defer(cx, move |_window, cx| {
-                me.update(cx, |this, cx| {
-                    if let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) {
-                        if let Some(ds) = tab.dstate.as_mut() {
-                            if !ds.cols.is_empty() {
-                                let copy_at = ds.sel.min(ds.cols.len() - 1);
-                                let copied = ds.cols[copy_at].clone();
-                                ds.cols.insert(copy_at + 1, copied);
-                                let edits_copy = ds
-                                    .edits
-                                    .get(copy_at)
-                                    .cloned()
-                                    .unwrap_or([const { None }; 7]);
-                                ds.edits.insert(copy_at + 1, edits_copy);
-                                ds.sel = copy_at + 1;
-                                cx.notify();
+            }),
+        )
+        .item(
+            PopupMenuItem::new("删除行").on_click(move |_, window, cx| {
+                let me = me_delete.clone();
+                window.defer(cx, move |_window, cx| {
+                    me.update(cx, |this, cx| {
+                        if let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) {
+                            if let Some(ds) = tab.dstate.as_mut() {
+                                if !ds.cols.is_empty() {
+                                    let del_at = ds.sel.min(ds.cols.len() - 1);
+                                    ds.cols.remove(del_at);
+                                    ds.edits.remove(del_at);
+                                    ds.sel = del_at.min(ds.cols.len().saturating_sub(1));
+                                    cx.notify();
+                                }
                             }
                         }
-                    }
+                    });
                 });
-            });
-        }))
+            }),
+        )
+        .item(
+            PopupMenuItem::new("复制行").on_click(move |_, window, cx| {
+                let me = me_copy.clone();
+                window.defer(cx, move |_window, cx| {
+                    me.update(cx, |this, cx| {
+                        if let Some(tab) = this.opened.iter_mut().find(|t| t.did == did) {
+                            if let Some(ds) = tab.dstate.as_mut() {
+                                if !ds.cols.is_empty() {
+                                    let copy_at = ds.sel.min(ds.cols.len() - 1);
+                                    let copied = ds.cols[copy_at].clone();
+                                    ds.cols.insert(copy_at + 1, copied);
+                                    let edits_copy = ds.edits.get(copy_at).cloned().unwrap_or([const { None }; 7]);
+                                    ds.edits.insert(copy_at + 1, edits_copy);
+                                    ds.sel = copy_at + 1;
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    });
+                });
+            }),
+        )
     }
 }
 
@@ -49883,16 +48940,8 @@ fn ent_item(me: &Entity<DaroApp>, label: impl Into<SharedString>) -> PopupMenuIt
 /// 由 [spawn_db_terminal] 另行处理（直接打开库文件）。
 fn db_cli_command(conn: &mock::Connection) -> Option<String> {
     use mock::DbKind::*;
-    let host = if conn.host.is_empty() {
-        "127.0.0.1"
-    } else {
-        conn.host.as_str()
-    };
-    let port = if conn.port == 0 {
-        conn.kind.default_port()
-    } else {
-        conn.port
-    };
+    let host = if conn.host.is_empty() { "127.0.0.1" } else { conn.host.as_str() };
+    let port = if conn.port == 0 { conn.kind.default_port() } else { conn.port };
     let db = conn.database.trim();
     match conn.kind {
         SQLite => {
@@ -50006,18 +49055,13 @@ fn spawn_db_terminal(conn: &mock::Connection) {
         return;
     };
     let res = match std::env::consts::OS {
-        "windows" => std::process::Command::new("cmd")
-            .arg("/K")
-            .arg(&cmd)
-            .spawn(),
+        "windows" => std::process::Command::new("cmd").arg("/K").arg(&cmd).spawn(),
         "macos" => {
             let script = format!(
                 "tell application \"Terminal\" to do script \"{}\"",
                 cmd.replace('"', "\\\"")
             );
-            std::process::Command::new("osascript")
-                .args(["-e", &script])
-                .spawn()
+            std::process::Command::new("osascript").args(["-e", &script]).spawn()
         }
         _ => {
             let inner = format!("{cmd}; exec bash");
@@ -50206,11 +49250,7 @@ fn db_menu(
         }));
     } else {
         // 第一项随库状态换字：已打开是「关闭数据库」，没打开是「打开数据库」
-        let db_item = if opened {
-            "关闭数据库"
-        } else {
-            "打开数据库"
-        };
+        let db_item = if opened { "关闭数据库" } else { "打开数据库" };
         menu = menu.item(PopupMenuItem::new(db_item).on_click(move |_, _, cx| {
             target.update(cx, |app, cx| {
                 if opened {
@@ -50267,13 +49307,15 @@ fn db_menu(
     // 数据库扩展仅 PostgreSQL 有概念：其他引擎置灰，不装「点了没反应」的样子
     menu = menu
         .separator()
-        .item(mi("管理扩展...").disabled(!is_pg).on_click({
-            let target = me.clone();
-            let c = c;
-            move |_, _, cx| {
-                target.update(cx, |app, cx| app.open_db_extensions(c, d, cx));
-            }
-        }));
+        .item(mi("管理扩展...")
+            .disabled(!is_pg)
+            .on_click({
+                let target = me.clone();
+                let c = c;
+                move |_, _, cx| {
+                    target.update(cx, |app, cx| app.open_db_extensions(c, d, cx));
+                }
+            }));
     menu = menu.separator();
     // 实测：库没打开时「新建模式」是灰的
     menu = menu.item(mi("新建模式...").disabled(!opened));
@@ -50342,8 +49384,7 @@ fn db_menu(
         })
     };
     menu = menu.separator().item(todo_item("共享..."));
-    menu.separator()
-        .item(refresh_item(me.clone(), RefreshTarget::Db(c, d)))
+    menu.separator().item(refresh_item(me.clone(), RefreshTarget::Db(c, d)))
 }
 
 /// 模式节点右键菜单（参考界面实测，PostgreSQL public）。
@@ -50376,13 +49417,15 @@ fn schema_menu(
             conn.is_some_and(|conn| catalog::has_schemas(conn.kind)),
         )
     };
-    menu = menu.item(mi("打开模式").on_click(move |_, _, cx| {
-        target.update(cx, |app, cx| {
-            app.open_schema(c, d, s, cx);
-            app.sel = Act::Schema(c, d, s);
-            cx.notify();
-        });
-    }));
+    menu = menu.item(
+        mi("打开模式").on_click(move |_, _, cx| {
+            target.update(cx, |app, cx| {
+                app.open_schema(c, d, s, cx);
+                app.sel = Act::Schema(c, d, s);
+                cx.notify();
+            });
+        }),
+    );
     menu = menu.separator();
     menu = menu
         .item(todo_item("编辑模式..."))
@@ -50446,13 +49489,14 @@ fn schema_menu(
             me_data.update(cx, |app, cx| app.open_sql_dump_schema(c, d, s, true, cx));
         }))
         .item(mi("仅结构...").on_click(move |_, _, cx| {
-            me_struct.update(cx, |app, cx| app.open_sql_dump_schema(c, d, s, false, cx));
+            me_struct.update(cx, |app, cx| {
+                app.open_sql_dump_schema(c, d, s, false, cx)
+            });
         }))
     });
     menu = menu.item(ent_item(&me, "数据字典..."));
     menu = menu.separator().item(todo_item("共享..."));
-    menu.separator()
-        .item(refresh_item(me.clone(), RefreshTarget::Schema(c, d, s)))
+    menu.separator().item(refresh_item(me.clone(), RefreshTarget::Schema(c, d, s)))
 }
 
 /// 分类节点（表 / 视图 / …）右键菜单，五个分类逐个按参考界面实测还原
@@ -50493,19 +49537,19 @@ fn cat_menu(
             } else {
                 menu = menu.item(todo_item(format!("新建{kind}")));
             }
-            // 「通过 AI 新建表」已隐藏（功能未实现，不再留假入口）
+            // 和动作条同口径：没有库 / 模式上下文时置灰，不做假入口
+            menu = menu.item(if me.read(cx).pane_cat().is_some() {
+                ent_item(&me, "通过 AI 新建表")
+            } else {
+                todo_item("通过 AI 新建表")
+            });
             menu = menu.separator();
             // 向导落点：数据页签或选中的一行；右键点在空白处时两者皆无 → 置灰
             let wizard_ok = me.read(cx).table_wizard_available();
             menu = menu
-                .item(wired_item(
-                    &me,
-                    "导入向导...",
-                    wizard_ok && writable,
-                    |app, cx| {
-                        app.open_data_import(cx);
-                    },
-                ))
+                .item(wired_item(&me, "导入向导...", wizard_ok && writable, |app, cx| {
+                    app.open_data_import(cx);
+                }))
                 .item(wired_item(&me, "导出向导...", wizard_ok, |app, cx| {
                     app.open_table_export(cx);
                 }));
@@ -50517,14 +49561,9 @@ fn cat_menu(
             menu = menu.separator();
             // 目标 = 这一栏正在看的连接 / 库 / 模式；「在模式中查找」实测没有可点内容前是灰的
             menu = menu
-                .item(wired_item(
-                    &me,
-                    "运行 SQL 文件...",
-                    true,
-                    move |app, cx| {
-                        app.run_sql_file_here(c, d, s, cx);
-                    },
-                ))
+                .item(wired_item(&me, "运行 SQL 文件...", true, move |app, cx| {
+                    app.run_sql_file_here(c, d, s, cx);
+                }))
                 .item(ent_item(&me, "在模式中查找"));
         }
         1 => {
@@ -50664,8 +49703,7 @@ fn cat_menu(
             .item(todo_item("打开所在的文件夹..."))
             .item(todo_item("打开外部查询..."));
     }
-    menu.separator()
-        .item(refresh_item(me.clone(), RefreshTarget::Cat(c, d, s, k)))
+    menu.separator().item(refresh_item(me.clone(), RefreshTarget::Cat(c, d, s, k)))
 }
 
 /// 对象级「管理组」子菜单：参考界面是 新建组 / 移动到▸ / 从组中排除（不在组内时灰）。
@@ -50718,17 +49756,23 @@ fn obj_menu(
             .item(todo_item("外部"))
             .item(todo_item("分区"))
         });
-        // 「通过 AI 新建表」已隐藏（功能未实现）
+        menu = menu.item(ent_item(&me, "通过 AI 新建表"));
         menu = menu
             .item(table_ddl_item(&me, act, table_ops::TableOp::Drop, cx))
             .item(table_ddl_item(&me, act, table_ops::TableOp::Clear, cx))
             .item(table_ddl_item(&me, act, table_ops::TableOp::Truncate, cx));
         // 复制表在当前库里另起一张；四种 SQL 引擎才有这条路，演示 / NoSQL 置灰
-        let copy_ok = me.read(cx).conns.get(c).is_some_and(table_copy_ready);
+        let copy_ok = me
+            .read(cx)
+            .conns
+            .get(c)
+            .is_some_and(table_copy_ready);
         let me_copy = me.clone();
         menu = menu.submenu("复制表", window, cx, move |sub, _, _| {
             if !copy_ok {
-                return sub.item(todo_item("结构和数据")).item(todo_item("仅结构"));
+                return sub
+                    .item(todo_item("结构和数据"))
+                    .item(todo_item("仅结构"));
             }
             let me_data = me_copy.clone();
             let me_struct = me_copy.clone();
@@ -50914,8 +49958,7 @@ fn obj_menu(
     } else {
         menu = menu.item(todo_item("重命名"));
     }
-    menu.separator()
-        .item(refresh_item(me.clone(), RefreshTarget::Obj(c, d, s, k, o)))
+    menu.separator().item(refresh_item(me.clone(), RefreshTarget::Obj(c, d, s, k, o)))
 }
 
 /// 连接节点右键菜单，条目与分组顺序照参考界面实测结果。
@@ -50955,224 +49998,224 @@ fn conn_menu_body(
     let name = name.to_string();
     let group = group.to_string();
     let starred = me.read(cx).starred.contains(&name);
-    let (name_copy, name_star, name_color, name_group) =
-        (name.clone(), name.clone(), name.clone(), name.clone());
+    let (name_copy, name_star, name_color, name_group) = (
+        name.clone(),
+        name.clone(),
+        name.clone(),
+        name.clone(),
+    );
     let mut menu = menu;
 
-    let target = me.clone();
-    // 参考界面的第一项随连接状态换字：断开时是「打开连接」，不是灰掉的「关闭连接」
-    let conn_item = if connected {
-        "关闭连接"
-    } else {
-        "打开连接"
-    };
-    menu = menu.item(PopupMenuItem::new(conn_item).on_click(move |_, _, cx| {
-        target.update(cx, |app, cx| {
-            if connected {
-                app.close_connection(ix);
-            } else {
-                app.open_connection(ix, cx);
-            }
-            cx.notify();
-        });
-    }));
-    menu = menu.submenu("切换连接配置文件", window, cx, |sub, _, _| {
-        // 实测：打勾的当前配置文件之后是分隔线 + 新建入口
-        sub.item(PopupMenuItem::new("主要配置文件").checked(true))
-            .separator()
-            .item(PopupMenuItem::new("新建连接配置文件...").disabled(true))
-    });
-
-    menu = menu.separator();
-
-    let target = me.clone();
-    menu = menu.item(PopupMenuItem::new("编辑连接...").on_click(move |_, _, cx| {
-        open_connection_dialog(target.clone(), dark, ConnDialogMode::Edit(ix), cx);
-    }));
-    let target = me.clone();
-    menu = menu.item(PopupMenuItem::new("新建连接...").on_click(move |_, _, cx| {
-        open_new_connection(target.clone(), dark, cx);
-    }));
-    let target = me.clone();
-    menu = menu.item(PopupMenuItem::new("删除连接").on_click(move |_, _, cx| {
-        let target = target.clone();
-        let value = name.clone();
-        // 删除要弹窗二次确认（参考界面也是独立窗口），且按名字定位：
-        // 确认框开着时主窗口仍可操作，索引可能已经失效。
-        open_confirm(
-            target,
-            dark,
-            "删除连接",
-            format!("确实要删除连接「{value}」吗？"),
-            move |app| app.remove_connection_named(&value),
-            cx,
-        );
-    }));
-    let target = me.clone();
-    menu = menu.item(PopupMenuItem::new("复制连接...").on_click(move |_, _, cx| {
-        let target = target.clone();
-        let src = name_copy.clone();
-        let default_name = format!("{src} 副本");
-        open_text_prompt(
-            target,
-            dark,
-            "复制连接",
-            "连接名",
-            default_name,
-            move |app, _cx, new_name| app.duplicate_connection_named(&src, new_name),
-            cx,
-        );
-    }));
-
-    menu = menu.separator();
-
-    menu = menu
-        .item(PopupMenuItem::new("新建数据库...").on_click({
-            let target = me.clone();
-            let ix2 = ix;
-            move |_, _, cx| {
-                open_text_prompt(
-                    target.clone(),
-                    dark,
-                    "新建数据库",
-                    "数据库名称",
-                    String::new(),
-                    move |app, cx, name| app.create_database_action(ix2, name, cx),
-                    cx,
-                );
-            }
-        }))
-        .item(PopupMenuItem::new("新建查询").on_click({
-            let target = me.clone();
-            move |_, window, cx| {
-                target.update(cx, |a, cx| a.open_query_tab(Some(ix), window, cx));
-            }
-        }))
-        .item(PopupMenuItem::new("命令列界面...").on_click({
-            let target = me.clone();
-            move |_, _, cx| {
-                target.update(cx, |a, cx| a.open_cli(Some(ix), cx));
-            }
-        }))
-        // 连接层没有确定库：取首个库，对话框会显示「连接 / 库」目标让用户确认后再执行。
-        .item(PopupMenuItem::new("运行 SQL 文件...").on_click({
-            let target = me.clone();
-            move |_, _, cx| {
-                target.update(cx, |a, cx| a.run_sql_file_here(ix, 0, 0, cx));
-            }
+        let target = me.clone();
+        // 参考界面的第一项随连接状态换字：断开时是「打开连接」，不是灰掉的「关闭连接」
+        let conn_item = if connected { "关闭连接" } else { "打开连接" };
+        menu = menu.item(PopupMenuItem::new(conn_item).on_click(move |_, _, cx| {
+            target.update(cx, |app, cx| {
+                if connected {
+                    app.close_connection(ix);
+                } else {
+                    app.open_connection(ix, cx);
+                }
+                cx.notify();
+            });
         }));
-
-    menu = menu.separator();
-
-    let target = me.clone();
-    // 实测参考界面：已星标时菜单项是「移除星标」，不是「删除星标」
-    let star_label = if starred {
-        "移除星标"
-    } else {
-        "添加星标"
-    };
-    menu = menu.item(PopupMenuItem::new(star_label).on_click(move |_, _, cx| {
-        target.update(cx, |app, cx| {
-            app.toggle_star(&name_star);
-            cx.notify();
+        menu = menu.submenu("切换连接配置文件", window, cx, |sub, _, _| {
+            // 实测：打勾的当前配置文件之后是分隔线 + 新建入口
+            sub.item(PopupMenuItem::new("主要配置文件").checked(true))
+                .separator()
+                .item(PopupMenuItem::new("新建连接配置文件...").disabled(true))
         });
-    }));
 
-    let color_name = name_color;
-    let target = me.clone();
-    menu = menu.submenu_with_icon(None, "颜色", window, cx, move |sub, _, _| {
-        let mut sub = sub;
-        for (cix, (label, color)) in CONN_COLORS.iter().enumerate() {
+        menu = menu.separator();
+
+        let target = me.clone();
+        menu = menu.item(PopupMenuItem::new("编辑连接...").on_click(move |_, _, cx| {
+            open_connection_dialog(target.clone(), dark, ConnDialogMode::Edit(ix), cx);
+        }));
+        let target = me.clone();
+        menu = menu.item(PopupMenuItem::new("新建连接...").on_click(move |_, _, cx| {
+            open_new_connection(target.clone(), dark, cx);
+        }));
+        let target = me.clone();
+        menu = menu.item(PopupMenuItem::new("删除连接").on_click(move |_, _, cx| {
             let target = target.clone();
-            let color_name = color_name.clone();
-            sub = sub.item(
-                PopupMenuItem::new(*label)
-                    .icon(Icon::new(ZedIcon::Circle).text_color(to_hsla(*color)))
-                    .on_click(move |_, _, cx| {
-                        let color_name = color_name.clone();
-                        target.update(cx, |app, cx| {
-                            app.set_conn_color(&color_name, Some(cix as u8));
-                            cx.notify();
-                        });
-                    }),
+            let value = name.clone();
+            // 删除要弹窗二次确认（参考界面也是独立窗口），且按名字定位：
+            // 确认框开着时主窗口仍可操作，索引可能已经失效。
+            open_confirm(
+                target,
+                dark,
+                "删除连接",
+                format!("确实要删除连接「{value}」吗？"),
+                move |app| app.remove_connection_named(&value),
+                cx,
             );
-        }
-        let target = target.clone();
-        let color_name = color_name.clone();
-        sub.item(PopupMenuItem::new("自定义...").disabled(true))
-            .separator()
-            .item(PopupMenuItem::new("无").on_click(move |_, _, cx| {
-                let color_name = color_name.clone();
-                target.update(cx, |app, cx| {
-                    app.set_conn_color(&color_name, None);
-                    cx.notify();
-                });
-            }))
-    });
-
-    // 实测：颜色与管理组之间没有分隔线（参考界面菜单里 颜色/管理组/共享/刷新 连续排列）
-    let conn_name = name_group;
-    let current_group = group.clone();
-    let all_groups: Vec<String> = me.read(cx).groups.clone();
-    let target = me.clone();
-    menu = menu.submenu_with_icon(None, "管理组", window, cx, move |sub, window, cx| {
-        let mut sub = sub;
-
-        let target_new = target.clone();
-        let conn_name_new = conn_name.clone();
-        sub = sub.item(PopupMenuItem::new("新建组...").on_click(move |_, _, cx| {
-            let target = target_new.clone();
-            let conn_name = conn_name_new.clone();
+        }));
+        let target = me.clone();
+        menu = menu.item(PopupMenuItem::new("复制连接...").on_click(move |_, _, cx| {
+            let target = target.clone();
+            let src = name_copy.clone();
+            let default_name = format!("{src} 副本");
             open_text_prompt(
                 target,
                 dark,
-                "新建组",
-                "组名",
-                String::new(),
-                move |app, _cx, group| app.add_group_with(group, &conn_name),
+                "复制连接",
+                "连接名",
+                default_name,
+                move |app, _cx, new_name| app.duplicate_connection_named(&src, new_name),
                 cx,
             );
         }));
 
-        let target_move = target.clone();
-        let conn_name_move = conn_name.clone();
-        let skip = current_group.clone();
-        let group_list = all_groups.clone();
-        sub = sub.submenu("移动到", window, cx, move |m, _, _| {
-            let mut m = m;
-            for group in group_list.iter().filter(|g| **g != skip) {
-                let target = target_move.clone();
-                let conn_name = conn_name_move.clone();
-                let group = group.clone();
-                m = m.item(PopupMenuItem::new(group.clone()).on_click(move |_, _, cx| {
-                    let group = group.clone();
+        menu = menu.separator();
+
+        menu = menu
+            .item(PopupMenuItem::new("新建数据库...").on_click({
+                let target = me.clone();
+                let ix2 = ix;
+                move |_, _, cx| {
+                    open_text_prompt(
+                        target.clone(),
+                        dark,
+                        "新建数据库",
+                        "数据库名称",
+                        String::new(),
+                        move |app, cx, name| app.create_database_action(ix2, name, cx),
+                        cx,
+                    );
+                }
+            }))
+            .item(PopupMenuItem::new("新建查询").on_click({
+                let target = me.clone();
+                move |_, window, cx| {
+                    target.update(cx, |a, cx| a.open_query_tab(Some(ix), window, cx));
+                }
+            }))
+            .item(
+                PopupMenuItem::new("命令列界面...").on_click({
+                    let target = me.clone();
+                    move |_, _, cx| {
+                        target.update(cx, |a, cx| a.open_cli(Some(ix), cx));
+                    }
+                }),
+            )
+            // 连接层没有确定库：取首个库，对话框会显示「连接 / 库」目标让用户确认后再执行。
+            .item(PopupMenuItem::new("运行 SQL 文件...").on_click({
+                let target = me.clone();
+                move |_, _, cx| {
+                    target.update(cx, |a, cx| a.run_sql_file_here(ix, 0, 0, cx));
+                }
+            }));
+
+        menu = menu.separator();
+
+        let target = me.clone();
+        // 实测参考界面：已星标时菜单项是「移除星标」，不是「删除星标」
+        let star_label = if starred { "移除星标" } else { "添加星标" };
+        menu = menu.item(PopupMenuItem::new(star_label).on_click(move |_, _, cx| {
+            target.update(cx, |app, cx| {
+                app.toggle_star(&name_star);
+                cx.notify();
+            });
+        }));
+
+        let color_name = name_color;
+        let target = me.clone();
+        menu = menu.submenu_with_icon(None, "颜色", window, cx, move |sub, _, _| {
+            let mut sub = sub;
+            for (cix, (label, color)) in CONN_COLORS.iter().enumerate() {
+                let target = target.clone();
+                let color_name = color_name.clone();
+                sub = sub.item(
+                    PopupMenuItem::new(*label)
+                        .icon(Icon::new(ZedIcon::Circle).text_color(to_hsla(*color)))
+                        .on_click(move |_, _, cx| {
+                            let color_name = color_name.clone();
+                            target.update(cx, |app, cx| {
+                                app.set_conn_color(&color_name, Some(cix as u8));
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            let target = target.clone();
+            let color_name = color_name.clone();
+            sub.item(PopupMenuItem::new("自定义...").disabled(true))
+                .separator()
+                .item(PopupMenuItem::new("无").on_click(move |_, _, cx| {
+                    let color_name = color_name.clone();
                     target.update(cx, |app, cx| {
-                        app.move_connection_to_group(&conn_name, &group);
+                        app.set_conn_color(&color_name, None);
                         cx.notify();
                     });
-                }));
-            }
-            m
+                }))
         });
 
-        let target = target.clone();
-        let conn_name = conn_name.clone();
-        sub.item(
-            PopupMenuItem::new("从组中排除")
-                .disabled(current_group.is_empty())
-                .on_click(move |_, _, cx| {
-                    let conn_name = conn_name.clone();
-                    target.update(cx, |app, cx| {
-                        app.move_connection_to_group(&conn_name, "");
-                        cx.notify();
-                    });
-                }),
-        )
-    });
+        // 实测：颜色与管理组之间没有分隔线（参考界面菜单里 颜色/管理组/共享/刷新 连续排列）
+        let conn_name = name_group;
+        let current_group = group.clone();
+        let all_groups: Vec<String> = me.read(cx).groups.clone();
+        let target = me.clone();
+        menu = menu.submenu_with_icon(None, "管理组", window, cx, move |sub, window, cx| {
+            let mut sub = sub;
 
-    menu.item(PopupMenuItem::new("共享...").disabled(true))
-        // 参考界面里 共享 与 刷新 之间没有分隔线
-        .item(refresh_item(me.clone(), RefreshTarget::Conn(ix)))
+            let target_new = target.clone();
+            let conn_name_new = conn_name.clone();
+            sub = sub.item(PopupMenuItem::new("新建组...").on_click(move |_, _, cx| {
+                let target = target_new.clone();
+                let conn_name = conn_name_new.clone();
+                open_text_prompt(
+                    target,
+                    dark,
+                    "新建组",
+                    "组名",
+                    String::new(),
+                    move |app, _cx, group| app.add_group_with(group, &conn_name),
+                    cx,
+                );
+            }));
+
+            let target_move = target.clone();
+            let conn_name_move = conn_name.clone();
+            let skip = current_group.clone();
+            let group_list = all_groups.clone();
+            sub = sub.submenu("移动到", window, cx, move |m, _, _| {
+                let mut m = m;
+                for group in group_list.iter().filter(|g| **g != skip) {
+                    let target = target_move.clone();
+                    let conn_name = conn_name_move.clone();
+                    let group = group.clone();
+                    m = m.item(PopupMenuItem::new(group.clone()).on_click(
+                        move |_, _, cx| {
+                            let group = group.clone();
+                            target.update(cx, |app, cx| {
+                                app.move_connection_to_group(&conn_name, &group);
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                m
+            });
+
+            let target = target.clone();
+            let conn_name = conn_name.clone();
+            sub.item(
+                PopupMenuItem::new("从组中排除")
+                    .disabled(current_group.is_empty())
+                    .on_click(move |_, _, cx| {
+                        let conn_name = conn_name.clone();
+                        target.update(cx, |app, cx| {
+                            app.move_connection_to_group(&conn_name, "");
+                            cx.notify();
+                        });
+                    }),
+            )
+        });
+
+        menu.item(PopupMenuItem::new("共享...").disabled(true))
+            // 参考界面里 共享 与 刷新 之间没有分隔线
+            .item(refresh_item(me.clone(), RefreshTarget::Conn(ix)))
 }
 
 /// 分组节点右键菜单（参考界面实测：新建连接... / 新建组 / 删除组 / 重命名 / 刷新）。
@@ -51225,8 +50268,7 @@ fn group_menu(
         });
     }));
     // 组内连接的目录同样要重查（真驱动下库内容可能被外部改）
-    menu.separator()
-        .item(refresh_item(me.clone(), RefreshTarget::Group(gix)))
+    menu.separator().item(refresh_item(me.clone(), RefreshTarget::Group(gix)))
 }
 
 /// 数据页工具条 / 记录导航条的纯图标按钮。`enabled: false` 时是置灰占位
@@ -51275,12 +50317,7 @@ fn action_item(
         .when(enabled, |s| s.cursor_pointer().hover(move |s| s.bg(hover)))
         .opacity(if enabled { 1. } else { 0.45 })
         .child(art::icon(glyph, 14., if enabled { fg } else { muted }))
-        .child(
-            div()
-                .text_xs()
-                .text_color(if enabled { fg } else { muted })
-                .child(label),
-        )
+        .child(div().text_xs().text_color(if enabled { fg } else { muted }).child(label))
         .when(caret, move |s| {
             s.child(
                 Icon::new(ZedIcon::ChevronDown)
@@ -51298,25 +50335,20 @@ fn prop_block(label: &'static str, value: String, fg: Hsla, muted: Hsla) -> AnyE
         .into_any_element()
 }
 
-fn source_row(
-    glyph: impl Into<art::Glyph>,
-    label: &str,
-    fg: Hsla,
-    muted: Hsla,
-) -> impl IntoElement {
+fn source_row(glyph: impl Into<art::Glyph>, label: &str, fg: Hsla, muted: Hsla) -> impl IntoElement {
     h_flex()
         .gap(px(6.))
         .items_center()
         .child(art::icon(glyph.into(), 16., muted))
-        .child(
-            div()
-                .text_size(px(13.))
-                .text_color(fg)
-                .child(label.to_string()),
-        )
+        .child(div().text_size(px(13.)).text_color(fg).child(label.to_string()))
 }
 
-fn breadcrumb(glyph: impl Into<art::Glyph>, tint: u32, label: &str, fg: Hsla) -> impl IntoElement {
+fn breadcrumb(
+    glyph: impl Into<art::Glyph>,
+    tint: u32,
+    label: &str,
+    fg: Hsla,
+) -> impl IntoElement {
     h_flex()
         .gap(px(4.))
         .items_center()
@@ -51430,9 +50462,7 @@ impl FkCommentPopup {
         let value = self.text.read(cx).value().to_string();
         let (parent, main, did, row) = (self.parent.clone(), self.main, self.did, self.row);
         let _ = main.update(cx, |_, window, cx| {
-            parent.update(cx, |app, cx| {
-                app.finish_fk_comment(did, row, value, window, cx)
-            });
+            parent.update(cx, |app, cx| app.finish_fk_comment(did, row, value, window, cx));
         });
         window.remove_window();
     }
@@ -51485,9 +50515,7 @@ impl CheckExprPopup {
         let value = self.text.read(cx).value().to_string();
         let (parent, main, did, row) = (self.parent.clone(), self.main, self.did, self.row);
         let _ = main.update(cx, |_, window, cx| {
-            parent.update(cx, |app, cx| {
-                app.finish_check_expr(did, row, value, window, cx)
-            });
+            parent.update(cx, |app, cx| app.finish_check_expr(did, row, value, window, cx));
         });
         window.remove_window();
     }
@@ -51540,9 +50568,7 @@ impl ExcludePredicatePopup {
         let value = self.text.read(cx).value().to_string();
         let (parent, main, did, row) = (self.parent.clone(), self.main, self.did, self.row);
         let _ = main.update(cx, |_, window, cx| {
-            parent.update(cx, |app, cx| {
-                app.finish_exclude_predicate(did, row, value, cx)
-            });
+            parent.update(cx, |app, cx| app.finish_exclude_predicate(did, row, value, cx));
         });
         window.remove_window();
     }
@@ -51597,13 +50623,8 @@ impl RuleTextPopup {
         }
         self.submitted = true;
         let value = self.text.read(cx).value().to_string();
-        let (parent, main, did, row, field) = (
-            self.parent.clone(),
-            self.main,
-            self.did,
-            self.row,
-            self.field,
-        );
+        let (parent, main, did, row, field) =
+            (self.parent.clone(), self.main, self.did, self.row, self.field);
         let _ = main.update(cx, |_, window, cx| {
             parent.update(cx, |app, cx| {
                 app.finish_rule_text(did, row, field, value, cx)
@@ -51625,13 +50646,17 @@ impl Render for RuleTextPopup {
             .border_color(border)
             .child(div().h(px(4.)).flex_none())
             .child(
-                div().flex_1().min_h_0().p(px(4.)).child(
-                    Textarea::new(&state)
-                        .appearance(false)
-                        .bordered(false)
-                        .h_full()
-                        .text_size(px(12.)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(4.))
+                    .child(
+                        Textarea::new(&state)
+                            .appearance(false)
+                            .bordered(false)
+                            .h_full()
+                            .text_size(px(12.)),
+                    ),
             )
             .child(
                 h_flex()
@@ -51671,13 +50696,17 @@ impl Render for ExcludePredicatePopup {
             .border_color(border)
             .child(div().h(px(4.)).flex_none())
             .child(
-                div().flex_1().min_h_0().p(px(4.)).child(
-                    Textarea::new(&state)
-                        .appearance(false)
-                        .bordered(false)
-                        .h_full()
-                        .text_size(px(12.)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(4.))
+                    .child(
+                        Textarea::new(&state)
+                            .appearance(false)
+                            .bordered(false)
+                            .h_full()
+                            .text_size(px(12.)),
+                    ),
             )
             .child(
                 h_flex()
@@ -51717,13 +50746,17 @@ impl Render for CheckExprPopup {
             .border_color(border)
             .child(div().h(px(4.)).flex_none())
             .child(
-                div().flex_1().min_h_0().p(px(4.)).child(
-                    Textarea::new(&state)
-                        .appearance(false)
-                        .bordered(false)
-                        .h_full()
-                        .text_size(px(12.)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(4.))
+                    .child(
+                        Textarea::new(&state)
+                            .appearance(false)
+                            .bordered(false)
+                            .h_full()
+                            .text_size(px(12.)),
+                    ),
             )
             .child(
                 h_flex()
@@ -51767,13 +50800,17 @@ impl Render for FkCommentPopup {
             .border_color(border)
             .child(div().h(px(4.)).flex_none())
             .child(
-                div().flex_1().min_h_0().p(px(4.)).child(
-                    Textarea::new(&state)
-                        .appearance(false)
-                        .bordered(false)
-                        .h_full()
-                        .text_size(px(12.)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(4.))
+                    .child(
+                        Textarea::new(&state)
+                            .appearance(false)
+                            .bordered(false)
+                            .h_full()
+                            .text_size(px(12.)),
+                    ),
             )
             .child(
                 h_flex()
@@ -51788,12 +50825,14 @@ impl Render for FkCommentPopup {
                             cx.listener(move |this, _, window, cx| this.commit(window, cx)),
                         ),
                     )
-                    .child(ui::secondary_button("fk-comment-cancel", "取消").on_click(
-                        cx.listener(move |this, _, window, _| {
-                            this.submitted = true;
-                            window.remove_window();
-                        }),
-                    )),
+                    .child(
+                        ui::secondary_button("fk-comment-cancel", "取消").on_click(cx.listener(
+                            move |this, _, window, _| {
+                                this.submitted = true;
+                                window.remove_window();
+                            },
+                        )),
+                    ),
             )
             .into_any_element()
     }
@@ -51810,7 +50849,8 @@ mod ui_test_support {
     /// 每个用例独立数据目录：隔离 connections.json，也隔离用例间状态泄漏。
     /// 目录挂在当前线程上，并行跑用例时互不干扰。
     pub(crate) fn isolate_store(tag: &str) {
-        let dir = std::env::temp_dir().join(format!("daro_rs_test_{tag}_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("daro_rs_test_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         daro_rs::set_thread_data_dir(Some(dir));
@@ -51849,10 +50889,7 @@ mod ui_test_support {
         // 生产版首次启动不预置连接；无头用例沿用旧的演示夹具。
         // 所有引擎都已接真驱动，夹具必须显式标成演示，否则目录会去连假主机。
         app.update(cx, |a, _| {
-            a.conns = mock::connections()
-                .into_iter()
-                .map(|c| c.as_demo())
-                .collect();
+            a.conns = mock::connections().into_iter().map(|c| c.as_demo()).collect();
             a.groups = vec!["开发环境".to_string(), "测试环境".to_string()];
         });
         (handle, app)
@@ -51871,7 +50908,10 @@ mod ui_test_support {
     }
 
     /// 造一个只含测试表的真 SQLite 库，返回连接配置与库路径（收尾记得删）。
-    pub(crate) fn sqlite_fixture(tag: &str, stmts: &[&str]) -> (mock::Connection, String) {
+    pub(crate) fn sqlite_fixture(
+        tag: &str,
+        stmts: &[&str],
+    ) -> (mock::Connection, String) {
         let db = std::env::temp_dir().join(format!("daro_rs_{tag}_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&db);
         let path = db.to_string_lossy().to_string();
@@ -52026,27 +51066,15 @@ mod import_overwrite_tests {
         let (_handle, app) = open_app_raw(cx);
         app.update(cx, |a, _| {
             a.push_connection(Connection::new(
-                "仓库",
-                DbKind::MySql,
-                "127.0.0.1",
-                3306,
-                "老库",
-                "root",
-                "",
-                "",
-                false,
+                "仓库", DbKind::MySql, "127.0.0.1", 3306, "老库", "root", "", "", false,
             ));
             a.conns.last_mut().unwrap().connected = true;
 
-            let out =
-                a.import_connections(vec![item("仓库", DbKind::MySql, "10.0.0.9", 3307, "新库")]);
+            let out = a.import_connections(vec![item("仓库", DbKind::MySql, "10.0.0.9", 3307, "新库")]);
             assert_eq!((out.imported, out.overwritten, out.renamed), (1, 1, 0));
             assert_eq!(a.conns.len(), 1, "同名同类型不该多出「仓库 (2)」");
             let c = &a.conns[0];
-            assert_eq!(
-                (c.host.as_str(), c.port, c.database.as_str()),
-                ("10.0.0.9", 3307, "新库")
-            );
+            assert_eq!((c.host.as_str(), c.port, c.database.as_str()), ("10.0.0.9", 3307, "新库"));
             assert_eq!(c.password, "s3cret", "密码要跟着覆盖");
             assert!(!c.connected, "覆盖后回到未打开态");
         });
@@ -52058,24 +51086,10 @@ mod import_overwrite_tests {
         let (_handle, app) = open_app_raw(cx);
         app.update(cx, |a, _| {
             a.push_connection(Connection::new(
-                "仓库",
-                DbKind::MySql,
-                "127.0.0.1",
-                3306,
-                "老库",
-                "root",
-                "",
-                "",
-                false,
+                "仓库", DbKind::MySql, "127.0.0.1", 3306, "老库", "root", "", "", false,
             ));
 
-            let out = a.import_connections(vec![item(
-                "仓库",
-                DbKind::PostgreSql,
-                "10.0.0.9",
-                5432,
-                "新库",
-            )]);
+            let out = a.import_connections(vec![item("仓库", DbKind::PostgreSql, "10.0.0.9", 5432, "新库")]);
             assert_eq!((out.imported, out.overwritten, out.renamed), (1, 0, 1));
             assert_eq!(a.conns.len(), 2, "类型不同是另一条连接，不能吃掉原来那条");
             assert_eq!(a.conns[1].name, "仓库 (2)");
@@ -52100,18 +51114,8 @@ mod pane_schema_tests {
         let (_handle, app) = open_app_raw(cx);
         app.update(cx, |a, _| {
             a.conns = vec![
-                Connection::new(
-                    "PG",
-                    DbKind::PostgreSql,
-                    "127.0.0.1",
-                    5432,
-                    "db",
-                    "u",
-                    "p",
-                    "",
-                    false,
-                )
-                .as_demo(),
+                Connection::new("PG", DbKind::PostgreSql, "127.0.0.1", 5432, "db", "u", "p", "", false)
+                    .as_demo(),
                 Connection::new("Lite", DbKind::SQLite, "", 0, "db", "", "", "", false).as_demo(),
             ];
             a.conns[0].connected = true;
@@ -52174,7 +51178,10 @@ mod designer_tests {
             split_column_type("enum('a','b')"),
             ("enum('a','b')".into(), "".into(), "".into())
         );
-        assert_eq!(split_column_type(""), ("".into(), "".into(), "".into()));
+        assert_eq!(
+            split_column_type(""),
+            ("".into(), "".into(), "".into())
+        );
 
         assert_eq!(strip_redundant_parens("((x > 0))"), "x > 0");
         assert_eq!(strip_redundant_parens("(a) + (b)"), "(a) + (b)");
@@ -52362,16 +51369,11 @@ mod designer_tests {
             });
             window.click("info-tab/ddl", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("info-ddl-msg").is_some(),
-                "演示连接只出说明"
-            );
+            assert!(window.try_find("info-ddl-msg").is_some(), "演示连接只出说明");
             assert!(window.try_find("info-ddl").is_none(), "没有假 DDL");
         })
         .unwrap();
-        app.update(cx, |a, _| {
-            assert!(a.info_ddl.is_none(), "演示连接不发起反查")
-        });
+        app.update(cx, |a, _| assert!(a.info_ddl.is_none(), "演示连接不发起反查"));
 
         crate::sqlite_driver::close("DDL 页签测试");
         catalog::invalidate();
@@ -52588,12 +51590,12 @@ mod designer_tests {
             window.click("info-tab/uses", cx);
             window.render_frame(cx);
             assert_eq!(app.read(cx).info_page, 2);
-            assert!(
-                window.try_find("info-deps-msg").is_some(),
-                "演示连接只出说明"
-            );
+            assert!(window.try_find("info-deps-msg").is_some(), "演示连接只出说明");
             assert!(window.try_find("info-deps").is_none(), "没有假依赖树");
-            assert!(app.read(cx).info_deps[0].is_none(), "演示连接不发起反查");
+            assert!(
+                app.read(cx).info_deps[0].is_none(),
+                "演示连接不发起反查"
+            );
 
             // 参考图形态：真库普通表在「使用」页只有一条到所在模式的 NORMAL 依赖。
             // 直接注入 Ready 态（key 与当前表一致，pump 不会再发查询）。
@@ -52681,12 +51683,9 @@ mod designer_tests {
 
     #[test]
     fn design_table_options_and_comment_per_dialect() {
-        let cols = vec![DesignCol {
-            name: "id".into(),
-            ty: "int".into(),
-            pk: true,
-            ..Default::default()
-        }];
+        let cols = vec![
+            DesignCol { name: "id".into(), ty: "int".into(), pk: true, ..Default::default() },
+        ];
         let opts = DesignOptions {
             comment: "用户 表".into(),
             fillfactor: "70".into(),
@@ -52720,10 +51719,7 @@ mod designer_tests {
             &[],
             &[],
         );
-        assert!(
-            pg.contains(r#") WITH (fillfactor = 70) TABLESPACE fast;"#),
-            "{pg}"
-        );
+        assert!(pg.contains(r#") WITH (fillfactor = 70) TABLESPACE fast;"#), "{pg}");
         assert!(
             pg.contains(r#"COMMENT ON TABLE "users" IS '用户 表';"#),
             "{pg}"
@@ -52764,34 +51760,32 @@ mod designer_tests {
         assert!(sql.contains(r#"COMMENT='it''s'"#), "{sql}");
 
         // 填充因子校验
-        assert!(
-            design_options_validation(&DesignOptions {
-                fillfactor: "abc".into(),
-                ..Default::default()
-            })
-            .is_some()
-        );
-        assert!(
-            design_options_validation(&DesignOptions {
-                fillfactor: "120".into(),
-                ..Default::default()
-            })
-            .is_some()
-        );
-        assert!(
-            design_options_validation(&DesignOptions {
-                fillfactor: "70".into(),
-                ..Default::default()
-            })
-            .is_none()
-        );
+        assert!(design_options_validation(&DesignOptions {
+            fillfactor: "abc".into(),
+            ..Default::default()
+        })
+        .is_some());
+        assert!(design_options_validation(&DesignOptions {
+            fillfactor: "120".into(),
+            ..Default::default()
+        })
+        .is_some());
+        assert!(design_options_validation(&DesignOptions {
+            fillfactor: "70".into(),
+            ..Default::default()
+        })
+        .is_none());
     }
 
     #[test]
     fn design_view_sql_uses_body() {
         let sql = design_view_sql("VIEW", "v_users", "SELECT id, name FROM users");
         assert_eq!(sql, "CREATE VIEW v_users AS\nSELECT id, name FROM users;\n");
-        let mv = design_view_sql("MATERIALIZED VIEW", "mv_users", "SELECT id FROM users");
+        let mv = design_view_sql(
+            "MATERIALIZED VIEW",
+            "mv_users",
+            "SELECT id FROM users",
+        );
         assert_eq!(
             mv,
             "CREATE MATERIALIZED VIEW mv_users AS\nSELECT id FROM users;\n"
@@ -52831,22 +51825,34 @@ mod designer_tests {
             "BEGIN RETURN 1; END;",
         );
         assert!(
-            pg.starts_with(
-                "CREATE OR REPLACE FUNCTION \"public\".\"f\"(\"a\" int, OUT \"b\" text)"
-            ),
+            pg.starts_with("CREATE OR REPLACE FUNCTION \"public\".\"f\"(\"a\" int, OUT \"b\" text)"),
             "{pg}"
         );
         assert!(pg.contains("\nRETURNS int\n"), "{pg}");
         assert!(pg.contains("LANGUAGE plpgsql;"), "{pg}");
 
         // MySQL：有返回值 = 函数（模式进括号），没返回值 = 存储过程
-        let my = design_function_sql(mock::DbKind::MySql, "", "f", &params, "int", "RETURN 1;");
+        let my = design_function_sql(
+            mock::DbKind::MySql,
+            "",
+            "f",
+            &params,
+            "int",
+            "RETURN 1;",
+        );
         assert!(
             my.starts_with("CREATE FUNCTION `f`(IN `a` int, OUT `b` text)"),
             "{my}"
         );
         assert!(my.contains("RETURNS int"), "{my}");
-        let proc = design_function_sql(mock::DbKind::MySql, "", "f", &params, "", "BEGIN END;");
+        let proc = design_function_sql(
+            mock::DbKind::MySql,
+            "",
+            "f",
+            &params,
+            "",
+            "BEGIN END;",
+        );
         assert!(proc.starts_with("CREATE PROCEDURE `f`"), "{proc}");
 
         // SQL Server：只有存储过程，@ 参数 + OUTPUT
@@ -52886,8 +51892,14 @@ mod designer_tests {
         assert!(noname.contains("先在设计器里填上对象名"), "{noname}");
 
         // 不支持的方言如实说
-        let other =
-            design_function_sql(mock::DbKind::MongoDb, "", "f", &params, "int", "SELECT 1;");
+        let other = design_function_sql(
+            mock::DbKind::MongoDb,
+            "",
+            "f",
+            &params,
+            "int",
+            "SELECT 1;",
+        );
         assert!(other.contains("暂不支持函数"), "{other}");
     }
 
@@ -52973,9 +51985,7 @@ mod designer_tests {
         let my = design_triggers_sql(mock::DbKind::MySql, "t", &[t.clone()]);
         assert_eq!(my.len(), 2, "{my:?}");
         assert!(
-            my[0].contains(
-                "CREATE TRIGGER `trg_insert` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.x = 1;"
-            ),
+            my[0].contains("CREATE TRIGGER `trg_insert` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.x = 1;"),
             "{}",
             my[0]
         );
@@ -53002,39 +52012,24 @@ mod designer_tests {
         );
 
         // 方言门控
-        let stmt_level = DesignTrigger {
-            for_each: "语句".into(),
-            ..t.clone()
-        };
+        let stmt_level = DesignTrigger { for_each: "语句".into(), ..t.clone() };
         assert!(design_triggers_gate(&[stmt_level], mock::DbKind::MySql).is_some());
-        let before_ss = DesignTrigger {
-            timing: "BEFORE".into(),
-            ..t.clone()
-        };
+        let before_ss = DesignTrigger { timing: "BEFORE".into(), ..t.clone() };
         assert!(design_triggers_gate(&[before_ss], mock::DbKind::SqlServer).is_some());
 
         // 校验：PG 要函数、MySQL 要主体
-        let pg_missing = DesignTrigger {
-            function: String::new(),
-            ..t.clone()
-        };
+        let pg_missing = DesignTrigger { function: String::new(), ..t.clone() };
         assert!(design_triggers_validation(&[pg_missing], mock::DbKind::PostgreSql).is_some());
-        let my_missing = DesignTrigger {
-            body: String::new(),
-            ..t.clone()
-        };
+        let my_missing = DesignTrigger { body: String::new(), ..t.clone() };
         assert!(design_triggers_validation(&[my_missing], mock::DbKind::MySql).is_some());
         assert!(design_triggers_validation(&[t], mock::DbKind::PostgreSql).is_none());
     }
 
     #[test]
     fn design_rules_generate_pg_only() {
-        let cols = vec![DesignCol {
-            name: "id".into(),
-            ty: "int".into(),
-            pk: true,
-            ..Default::default()
-        }];
+        let cols = vec![
+            DesignCol { name: "id".into(), ty: "int".into(), pk: true, ..Default::default() },
+        ];
         let rule = DesignRule {
             name: "r1".into(),
             event: "UPDATE".into(),
@@ -53097,10 +52092,7 @@ mod designer_tests {
 
         assert!(
             design_rules_gate(
-                &[DesignRule {
-                    name: "r".into(),
-                    ..Default::default()
-                }],
+                &[DesignRule { name: "r".into(), ..Default::default() }],
                 mock::DbKind::MySql
             )
             .is_some()
@@ -53121,18 +52113,8 @@ mod designer_tests {
             Some("规则「x」的语句不能为空")
         );
         let dup = vec![
-            DesignRule {
-                name: "x".into(),
-                event: "INSERT".into(),
-                action: "NOTHING".into(),
-                ..Default::default()
-            },
-            DesignRule {
-                name: "x".into(),
-                event: "DELETE".into(),
-                action: "NOTHING".into(),
-                ..Default::default()
-            },
+            DesignRule { name: "x".into(), event: "INSERT".into(), action: "NOTHING".into(), ..Default::default() },
+            DesignRule { name: "x".into(), event: "DELETE".into(), action: "NOTHING".into(), ..Default::default() },
         ];
         assert_eq!(
             design_rules_validation(&dup).as_deref(),
@@ -53176,7 +52158,12 @@ mod designer_tests {
             "CREATE VIEW \"public\".\"menu\" AS\nSELECT id FROM menus;\n"
         );
         assert_eq!(
-            design_view_sql_pg("\"public\".\"menu\"", "SELECT id FROM menus", "local", true,),
+            design_view_sql_pg(
+                "\"public\".\"menu\"",
+                "SELECT id FROM menus",
+                "local",
+                true,
+            ),
             "CREATE VIEW \"public\".\"menu\" WITH (security_barrier=true) AS\n\
              SELECT id FROM menus WITH LOCAL CHECK OPTION;\n"
         );
@@ -53185,8 +52172,7 @@ mod designer_tests {
                 .ends_with("SELECT 1 WITH CASCADED CHECK OPTION;\n")
         );
         assert!(
-            design_view_sql_pg("\"v\"", "", "LOCAL", true)
-                .starts_with("-- 在「定义」页写入 SELECT"),
+            design_view_sql_pg("\"v\"", "", "LOCAL", true).starts_with("-- 在「定义」页写入 SELECT"),
             "空定义只出注释，不带 WITH"
         );
     }
@@ -53203,22 +52189,13 @@ mod designer_tests {
             ..Default::default()
         };
         assert_eq!(
-            design_view_pg_tail(
-                "\"public\".\"menu\"",
-                "postgres",
-                "菜单视图",
-                &[rule.clone()]
-            ),
+            design_view_pg_tail("\"public\".\"menu\"", "postgres", "菜单视图", &[rule.clone()]),
             "\nCOMMENT ON VIEW \"public\".\"menu\" IS '菜单视图';\n\n\
              ALTER TABLE \"public\".\"menu\" OWNER TO \"postgres\";\n\n\
              CREATE RULE \"r_ins\" AS ON INSERT TO \"public\".\"menu\" \
              DO INSTEAD INSERT INTO log SELECT 1;"
         );
-        assert_eq!(
-            design_view_pg_tail("\"v\"", "", "   ", &[]),
-            "",
-            "空栏不出语句"
-        );
+        assert_eq!(design_view_pg_tail("\"v\"", "", "   ", &[]), "", "空栏不出语句");
         assert_eq!(
             design_view_pg_tail("\"v\"", "", "备注", &[DesignRule::default()]),
             "\nCOMMENT ON VIEW \"v\" IS '备注';",
@@ -53254,12 +52231,9 @@ mod designer_tests {
 
     #[test]
     fn design_excludes_pg_only_and_validate() {
-        let cols = vec![DesignCol {
-            name: "id".into(),
-            ty: "int".into(),
-            pk: true,
-            ..Default::default()
-        }];
+        let cols = vec![
+            DesignCol { name: "id".into(), ty: "int".into(), pk: true, ..Default::default() },
+        ];
         let ex = DesignExclude {
             name: "ex_room".into(),
             elements: "room WITH =".into(),
@@ -53280,9 +52254,7 @@ mod designer_tests {
             &[],
         );
         assert!(
-            pg.contains(
-                r#"CONSTRAINT "ex_room" EXCLUDE USING gist (room WITH =) WHERE (state = 'active')"#
-            ),
+            pg.contains(r#"CONSTRAINT "ex_room" EXCLUDE USING gist (room WITH =) WHERE (state = 'active')"#),
             "{pg}"
         );
         let my = design_create_sql(
@@ -53302,10 +52274,7 @@ mod designer_tests {
         // 方言门控 + 必填/去重校验
         assert!(
             design_excludes_gate(
-                &[DesignExclude {
-                    name: "e".into(),
-                    ..Default::default()
-                }],
+                &[DesignExclude { name: "e".into(), ..Default::default() }],
                 mock::DbKind::MySql
             )
             .is_some()
@@ -53315,28 +52284,15 @@ mod designer_tests {
             "空白种子行不算排除约束"
         );
         assert!(design_excludes_gate(&[], mock::DbKind::MySql).is_none());
-        assert!(
-            design_excludes_gate(&[DesignExclude::default()], mock::DbKind::PostgreSql).is_none()
-        );
-        let empty = vec![DesignExclude {
-            name: "e".into(),
-            ..Default::default()
-        }];
+        assert!(design_excludes_gate(&[DesignExclude::default()], mock::DbKind::PostgreSql).is_none());
+        let empty = vec![DesignExclude { name: "e".into(), ..Default::default() }];
         assert_eq!(
             design_excludes_validation(&empty).as_deref(),
             Some("排除约束「e」的元素不能为空")
         );
         let dup = vec![
-            DesignExclude {
-                name: "e".into(),
-                elements: "a WITH =".into(),
-                ..Default::default()
-            },
-            DesignExclude {
-                name: "e".into(),
-                elements: "b WITH =".into(),
-                ..Default::default()
-            },
+            DesignExclude { name: "e".into(), elements: "a WITH =".into(), ..Default::default() },
+            DesignExclude { name: "e".into(), elements: "b WITH =".into(), ..Default::default() },
         ];
         assert_eq!(
             design_excludes_validation(&dup).as_deref(),
@@ -53346,22 +52302,9 @@ mod designer_tests {
 
     #[test]
     fn design_unique_and_check_generate_constraints() {
-        let cols = vec![DesignCol {
-            name: "id".into(),
-            ty: "int".into(),
-            pk: true,
-            ..Default::default()
-        }];
-        let uk = DesignPair {
-            name: "uk_name".into(),
-            value: "name, org_id".into(),
-            ..Default::default()
-        };
-        let ck = DesignPair {
-            name: "ck_age".into(),
-            value: "age > 0".into(),
-            ..Default::default()
-        };
+        let cols = vec![DesignCol { name: "id".into(), ty: "int".into(), pk: true, ..Default::default() }];
+        let uk = DesignPair { name: "uk_name".into(), value: "name, org_id".into(), ..Default::default() };
+        let ck = DesignPair { name: "ck_age".into(), value: "age > 0".into(), ..Default::default() };
         let mysql = design_create_sql(
             mock::DbKind::MySql,
             "users",
@@ -53390,26 +52333,14 @@ mod designer_tests {
         );
         assert!(pg.contains("CONSTRAINT \"uk_name\" UNIQUE (\"name\", \"org_id\")"));
 
-        let empty = vec![DesignPair {
-            name: "u".into(),
-            value: String::new(),
-            ..Default::default()
-        }];
+        let empty = vec![DesignPair { name: "u".into(), value: String::new(), ..Default::default() }];
         assert_eq!(
             design_validation(&cols, &[], &[], &empty, &[]).as_deref(),
             Some("唯一键「u」的内容不能为空")
         );
         let dup = vec![
-            DesignPair {
-                name: "c".into(),
-                value: "a > 0".into(),
-                ..Default::default()
-            },
-            DesignPair {
-                name: "c".into(),
-                value: "b > 0".into(),
-                ..Default::default()
-            },
+            DesignPair { name: "c".into(), value: "a > 0".into(), ..Default::default() },
+            DesignPair { name: "c".into(), value: "b > 0".into(), ..Default::default() },
         ];
         assert_eq!(
             design_validation(&cols, &[], &[], &[], &dup).as_deref(),
@@ -53420,17 +52351,8 @@ mod designer_tests {
     #[test]
     fn design_fks_generate_constraint_and_validate() {
         let cols = vec![
-            DesignCol {
-                name: "id".into(),
-                ty: "int".into(),
-                pk: true,
-                ..Default::default()
-            },
-            DesignCol {
-                name: "org_id".into(),
-                ty: "int".into(),
-                ..Default::default()
-            },
+            DesignCol { name: "id".into(), ty: "int".into(), pk: true, ..Default::default() },
+            DesignCol { name: "org_id".into(), ty: "int".into(), ..Default::default() },
         ];
         let fk = DesignForeignKey {
             name: "fk_org".into(),
@@ -53475,10 +52397,7 @@ mod designer_tests {
         ));
 
         // 校验：四个必填项 + 名称重复
-        let missing_cols = vec![DesignForeignKey {
-            name: "fk".into(),
-            ..Default::default()
-        }];
+        let missing_cols = vec![DesignForeignKey { name: "fk".into(), ..Default::default() }];
         assert_eq!(
             design_validation(&cols, &[], &missing_cols, &[], &[]).as_deref(),
             Some("外键「fk」的字段不能为空")
@@ -53493,20 +52412,8 @@ mod designer_tests {
             Some("外键「fk」的引用表不能为空")
         );
         let dup = vec![
-            DesignForeignKey {
-                name: "fk".into(),
-                columns: "a".into(),
-                ref_table: "t".into(),
-                ref_columns: "id".into(),
-                ..Default::default()
-            },
-            DesignForeignKey {
-                name: "fk".into(),
-                columns: "b".into(),
-                ref_table: "t".into(),
-                ref_columns: "id".into(),
-                ..Default::default()
-            },
+            DesignForeignKey { name: "fk".into(), columns: "a".into(), ref_table: "t".into(), ref_columns: "id".into(), ..Default::default() },
+            DesignForeignKey { name: "fk".into(), columns: "b".into(), ref_table: "t".into(), ref_columns: "id".into(), ..Default::default() },
         ];
         assert_eq!(
             design_validation(&cols, &[], &dup, &[], &[]).as_deref(),
@@ -53519,12 +52426,7 @@ mod designer_tests {
     #[test]
     fn mysql_index_kind_and_sub_part_reach_ddl() {
         let cols = vec![
-            DesignCol {
-                name: "id".into(),
-                ty: "int8".into(),
-                pk: true,
-                ..Default::default()
-            },
+            DesignCol { name: "id".into(), ty: "int8".into(), pk: true, ..Default::default() },
             DesignCol {
                 name: "name".into(),
                 ty: "varchar(255)".into(),
@@ -53551,15 +52453,8 @@ mod designer_tests {
         );
         assert_eq!(prefix.fields[0].summary_mysql(), "`name`(10)");
         for junk in ["0", "", "abc"] {
-            let idx = DesignIndex {
-                fields: vec![field(junk)],
-                ..prefix.clone()
-            };
-            assert!(
-                sql_of(&idx).contains("(`name`)"),
-                "{junk:?} → {}",
-                sql_of(&idx)
-            );
+            let idx = DesignIndex { fields: vec![field(junk)], ..prefix.clone() };
+            assert!(sql_of(&idx).contains("(`name`)"), "{junk:?} → {}", sql_of(&idx));
             assert_eq!(idx.fields[0].summary_mysql(), "`name`");
         }
         // 索引类型：FULLTEXT / SPATIAL 顶在 INDEX 前，且不带 USING
@@ -53572,21 +52467,13 @@ mod designer_tests {
             sql_of(&ft),
             "CREATE FULLTEXT INDEX `idx_name` ON `users` (`name`(10));"
         );
-        let sp = DesignIndex {
-            kind: "SPATIAL".into(),
-            unique: false,
-            ..ft.clone()
-        };
+        let sp = DesignIndex { kind: "SPATIAL".into(), unique: false, ..ft.clone() };
         assert_eq!(
             sql_of(&sp),
             "CREATE SPATIAL INDEX `idx_name` ON `users` (`name`(10));"
         );
         // UNIQUE 照常跟 USING；NORMAL 不带前缀
-        let uq = DesignIndex {
-            kind: "UNIQUE".into(),
-            unique: true,
-            ..prefix.clone()
-        };
+        let uq = DesignIndex { kind: "UNIQUE".into(), unique: true, ..prefix.clone() };
         assert_eq!(
             sql_of(&uq),
             "CREATE UNIQUE INDEX `idx_name` ON `users` (`name`(10)) USING BTREE;"
@@ -53597,16 +52484,9 @@ mod designer_tests {
             method: "HASH".into(),
             ..prefix.clone()
         };
-        assert_eq!(
-            sql_of(&ha),
-            "CREATE INDEX `idx_name` ON `users` (`name`(10)) USING HASH;"
-        );
+        assert_eq!(sql_of(&ha), "CREATE INDEX `idx_name` ON `users` (`name`(10)) USING HASH;");
         // 老存档没填 kind：仍按勾选唯一 / 方法里的 FULLTEXT 推断
-        let legacy = DesignIndex {
-            kind: String::new(),
-            method: "FULLTEXT".into(),
-            ..prefix
-        };
+        let legacy = DesignIndex { kind: String::new(), method: "FULLTEXT".into(), ..prefix };
         assert!(sql_of(&legacy).starts_with("CREATE FULLTEXT INDEX `idx_name`"));
         let legacy_uq = DesignIndex {
             kind: String::new(),
@@ -53628,10 +52508,7 @@ mod designer_tests {
             &cols,
         )
         .unwrap_or_default();
-        assert!(
-            pg.starts_with("CREATE INDEX \"idx_name\" ON \"users\" ("),
-            "{pg}"
-        );
+        assert!(pg.starts_with("CREATE INDEX \"idx_name\" ON \"users\" ("), "{pg}");
         assert!(!pg.contains("FULLTEXT"), "{pg}");
     }
 
@@ -53663,17 +52540,8 @@ mod designer_tests {
     #[test]
     fn design_indexes_generate_create_index_and_validate() {
         let cols = vec![
-            DesignCol {
-                name: "id".into(),
-                ty: "int8".into(),
-                pk: true,
-                ..Default::default()
-            },
-            DesignCol {
-                name: "org_id".into(),
-                ty: "int8".into(),
-                ..Default::default()
-            },
+            DesignCol { name: "id".into(), ty: "int8".into(), pk: true, ..Default::default() },
+            DesignCol { name: "org_id".into(), ty: "int8".into(), ..Default::default() },
         ];
         let idx = DesignIndex {
             name: "idx_org".into(),
@@ -53713,10 +52581,7 @@ mod designer_tests {
         assert!(pg.contains("CREATE UNIQUE INDEX \"idx_org\" ON \"users\" (\"org_id\", \"id\");"));
 
         // 方法非空 → USING <method>
-        let with_method = DesignIndex {
-            method: "BTREE".into(),
-            ..idx.clone()
-        };
+        let with_method = DesignIndex { method: "BTREE".into(), ..idx.clone() };
         let sql = design_create_sql(
             mock::DbKind::MySql,
             "users",
@@ -53738,10 +52603,7 @@ mod designer_tests {
             ..Default::default()
         }];
         assert_eq!(design_validation(&cols, &empty_name, &[], &[], &[]), None);
-        let empty_cols = vec![DesignIndex {
-            name: "i1".into(),
-            ..Default::default()
-        }];
+        let empty_cols = vec![DesignIndex { name: "i1".into(), ..Default::default() }];
         assert_eq!(
             design_validation(&cols, &empty_cols, &[], &[], &[]).as_deref(),
             Some("索引「i1」的字段不能为空")
@@ -53758,22 +52620,10 @@ mod designer_tests {
                 ..Default::default()
             },
         ];
+        assert_eq!(design_validation(&cols, &dup, &[], &[], &[]).as_deref(), Some("索引名「i1」重复"));
+        assert_eq!(design_validation(&cols, &[idx.clone()], &[], &[], &[]), None);
         assert_eq!(
-            design_validation(&cols, &dup, &[], &[], &[]).as_deref(),
-            Some("索引名「i1」重复")
-        );
-        assert_eq!(
-            design_validation(&cols, &[idx.clone()], &[], &[], &[]),
-            None
-        );
-        assert_eq!(
-            design_validation(
-                &cols,
-                &[empty_name[0].clone(), empty_name[0].clone()],
-                &[],
-                &[],
-                &[]
-            ),
+            design_validation(&cols, &[empty_name[0].clone(), empty_name[0].clone()], &[], &[], &[]),
             None,
             "两行都留空不算重名"
         );
@@ -53781,10 +52631,7 @@ mod designer_tests {
         // 留空名称进 DDL 时按数据库默认规则补名：PG `表_列_idx`，MySQL 首列名
         let auto = vec![DesignIndex {
             name: String::new(),
-            fields: vec![
-                IndexField::make("id", "int8"),
-                IndexField::make("org_id", "int8"),
-            ],
+            fields: vec![IndexField::make("id", "int8"), IndexField::make("org_id", "int8")],
             ..Default::default()
         }];
         for (kind, want) in [
@@ -53792,10 +52639,7 @@ mod designer_tests {
                 mock::DbKind::PostgreSql,
                 "CREATE INDEX \"users_id_org_id_idx\" ON \"users\" (\"id\", \"org_id\");",
             ),
-            (
-                mock::DbKind::MySql,
-                "CREATE INDEX `id` ON `users` (`id`, `org_id`);",
-            ),
+            (mock::DbKind::MySql, "CREATE INDEX `id` ON `users` (`id`, `org_id`);"),
         ] {
             let sql = design_create_sql(
                 kind,
@@ -53856,18 +52700,12 @@ mod designer_tests {
             &[],
             &[],
         );
-        assert!(
-            pg.contains("CREATE UNIQUE INDEX CONCURRENTLY \"idx_org\""),
-            "{pg}"
-        );
+        assert!(pg.contains("CREATE UNIQUE INDEX CONCURRENTLY \"idx_org\""), "{pg}");
         assert!(pg.contains("\"org_id\" DESC NULLS LAST"), "{pg}");
         // int8 的默认运算符类别就是 int8_ops，不该写进 DDL；手改的 text_ops 要写
         assert!(!pg.contains("int8_ops"), "{pg}");
         assert!(pg.contains("\"id\" text_ops"), "{pg}");
-        assert!(
-            pg.contains("COMMENT ON INDEX \"idx_org\" IS 'it''s fast';"),
-            "{pg}"
-        );
+        assert!(pg.contains("COMMENT ON INDEX \"idx_org\" IS 'it''s fast';"), "{pg}");
 
         // 填充因子越界要拦住
         let bad_ff = vec![DesignIndex {
@@ -53911,16 +52749,10 @@ mod designer_tests {
         assert_eq!(name.comment, "名称");
 
         assert_eq!(
-            design_validation(
-                &[DesignCol {
-                    name: "  ".into(),
-                    ..Default::default()
-                }],
-                &[],
-                &[],
-                &[],
-                &[]
-            )
+            design_validation(&[DesignCol {
+                name: "  ".into(),
+                ..Default::default()
+            }], &[], &[], &[], &[])
             .as_deref(),
             Some("第 1 行的列名不能为空")
         );
@@ -53934,10 +52766,7 @@ mod designer_tests {
                 ..Default::default()
             },
         ];
-        assert_eq!(
-            design_validation(&dup, &[], &[], &[], &[]).as_deref(),
-            Some("列名「a」重复")
-        );
+        assert_eq!(design_validation(&dup, &[], &[], &[], &[]).as_deref(), Some("列名「a」重复"));
         assert_eq!(design_validation(&cols, &[], &[], &[], &[]), None);
 
         // MySQL：反引号 + AUTO_INCREMENT + 行内 COMMENT + PRIMARY KEY
@@ -54152,9 +52981,7 @@ mod designer_tests {
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
             window.render_frame(cx);
             app.update(cx, |a, _| {
                 assert!(!a.opened.is_empty(), "表页签已打开");
@@ -54193,11 +53020,7 @@ mod designer_tests {
                 let vis = a.pane_objects_visible();
                 assert_eq!(vis.len(), 1, "只剩命中的表");
                 assert_eq!(vis[0].1, "sys_user_role");
-                assert_eq!(
-                    a.pane_objects()[vis[0].0],
-                    "sys_user_role",
-                    "原始下标可回查"
-                );
+                assert_eq!(a.pane_objects()[vis[0].0], "sys_user_role", "原始下标可回查");
                 assert!(a.pane_objects().len() > 1, "全量清单没被改动");
             });
             // 点右端 × 收起：清词复原
@@ -54217,9 +53040,7 @@ mod designer_tests {
         })
         .unwrap();
         cx.update_window(handle, |_, _, cx| {
-            app.update(cx, |a, _| {
-                assert!(a.obj_query.is_empty(), "隐藏输入框不再接收键入")
-            });
+            app.update(cx, |a, _| assert!(a.obj_query.is_empty(), "隐藏输入框不再接收键入"));
         })
         .unwrap();
     }
@@ -54238,47 +53059,24 @@ mod designer_tests {
                 a.sel = Act::Cat(0, 0, NO_SCHEMA, 1);
             });
             window.render_frame(cx);
-            for label in ["打开视图", "设计视图", "新建视图", "删除视图", "导出向导"]
-            {
+            for label in ["打开视图", "设计视图", "新建视图", "删除视图", "导出向导"] {
                 assert!(window.try_find_by_label(label).is_some(), "缺「{label}」");
             }
-            assert!(
-                window.try_find_by_label("打开表").is_none(),
-                "不残留表那一套"
-            );
-            assert!(
-                window.try_find_by_label("导入向导").is_none(),
-                "导入只对表成立"
-            );
-            assert!(
-                window.try_find_by_label("通过 AI 新建表").is_none(),
-                "AI 新建表只在表分类"
-            );
+            assert!(window.try_find_by_label("打开表").is_none(), "不残留表那一套");
+            assert!(window.try_find_by_label("导入向导").is_none(), "导入只对表成立");
+            assert!(window.try_find_by_label("通过 AI 新建表").is_none(), "AI 新建表只在表分类");
 
             app.update(cx, |a, _| a.sel = Act::Cat(0, 0, NO_SCHEMA, 0));
             window.render_frame(cx);
-            for label in [
-                "打开表",
-                "设计表",
-                "新建表",
-                "删除表",
-                "导入向导",
-                "导出向导",
-            ] {
+            for label in ["打开表", "设计表", "新建表", "删除表", "导入向导", "导出向导"] {
                 assert!(window.try_find_by_label(label).is_some(), "缺「{label}」");
             }
-            assert!(
-                window.try_find_by_label("通过 AI 新建表").is_none(),
-                "AI 新建表入口已隐藏"
-            );
+            assert!(window.try_find_by_label("通过 AI 新建表").is_some());
             assert!(window.try_find_by_label("打开视图").is_none());
 
             app.update(cx, |a, _| a.sel = Act::Cat(0, 0, NO_SCHEMA, 2));
             window.render_frame(cx);
-            assert!(
-                window.try_find_by_label("导出向导").is_some(),
-                "实体化视图也能导出"
-            );
+            assert!(window.try_find_by_label("导出向导").is_some(), "实体化视图也能导出");
             assert!(window.try_find_by_label("导入向导").is_none());
 
             // 函数分类：设计 / 新建 / 删除 / 运行，没有「打开函数」（参考界面这一套）
@@ -54287,10 +53085,7 @@ mod designer_tests {
             for label in ["设计函数", "新建函数", "删除函数", "运行函数"] {
                 assert!(window.try_find_by_label(label).is_some(), "缺「{label}」");
             }
-            assert!(
-                window.try_find_by_label("打开函数").is_none(),
-                "函数没有单独的打开"
-            );
+            assert!(window.try_find_by_label("打开函数").is_none(), "函数没有单独的打开");
             assert!(window.try_find_by_label("导出向导").is_none());
 
             // 选中视图对象后「新建」开的是视图设计器（cat 1），不是表
@@ -54441,11 +53236,7 @@ mod designer_tests {
             if window.find("dinput/6/3").focused() != Some(true) {
                 window.click("dinput/6/3", cx);
             }
-            assert_eq!(
-                window.find("dinput/6/3").focused(),
-                Some(true),
-                "点格聚焦编辑器"
-            );
+            assert_eq!(window.find("dinput/6/3").focused(), Some(true), "点格聚焦编辑器");
             window.input("cmt", cx);
             assert_eq!(window.find("dinput/6/3").value(), Some("cmt"));
         })
@@ -54647,7 +53438,10 @@ mod designer_tests {
                 let ds = a.opened[0].dstate.as_ref().unwrap();
                 assert_eq!(ds.params[0].name, "p_amount");
                 assert_eq!(ds.params[0].ty, "int");
-                assert!(ds.params != ds.baseline_params, "动了参数 → 已修改");
+                assert!(
+                    ds.params != ds.baseline_params,
+                    "动了参数 → 已修改"
+                );
             });
         })
         .unwrap();
@@ -54713,9 +53507,7 @@ mod designer_tests {
                 );
                 // SQL Server 只有存储过程：@ 参数 + 方括号标识符
                 assert!(
-                    sql.starts_with(
-                        "CREATE PROCEDURE [dbo].[sp_close_expired_order] @p_amount int"
-                    ),
+                    sql.starts_with("CREATE PROCEDURE [dbo].[sp_close_expired_order] @p_amount int"),
                     "{sql}"
                 );
                 // 参数行写的是「p_amount int」→ 只有一个参数（第二个种子行是空的）
@@ -54773,9 +53565,7 @@ mod designer_tests {
                 let table = catalog::objects(conn, tab.db, tab_schema(conn, tab), tab.cat)[tab.obj];
                 let sql = sql_preview::design_change_sql(conn.kind, schema, table, ds);
                 assert!(
-                    sql.contains(&format!(
-                        "ALTER TABLE \"{schema}\".\"{table}\"\n  ADD COLUMN"
-                    )),
+                    sql.contains(&format!("ALTER TABLE \"{schema}\".\"{table}\"\n  ADD COLUMN")),
                     "{sql}"
                 );
                 assert!(sql.contains("\"extra_col\""), "{sql}");
@@ -54817,10 +53607,7 @@ mod designer_tests {
             split_sql_statements("SELECT 'it''s;ok'"),
             vec!["SELECT 'it''s;ok'"]
         );
-        assert_eq!(
-            split_sql_statements("SELECT \"a;b\""),
-            vec!["SELECT \"a;b\""]
-        );
+        assert_eq!(split_sql_statements("SELECT \"a;b\""), vec!["SELECT \"a;b\""]);
         assert_eq!(split_sql_statements("SELECT `a;b`"), vec!["SELECT `a;b`"]);
         assert_eq!(split_sql_statements("SELECT [a;b]"), vec!["SELECT [a;b]"]);
 
@@ -54918,9 +53705,7 @@ COMMIT;"),
         assert!(!stmt_may_change_schema("SELECT create_fake FROM t"));
 
         assert!(query_is_select("SELECT 1"));
-        assert!(query_is_select(
-            "  with cte as (select 1) select * from cte"
-        ));
+        assert!(query_is_select("  with cte as (select 1) select * from cte"));
         assert!(query_is_select("show tables"));
         assert!(!query_is_select("UPDATE t SET x = 1"));
         assert!(!query_is_select("insert into t values (1)"));
@@ -55209,21 +53994,14 @@ COMMIT;"),
             let d = a.opened[0].dstate.as_ref().unwrap();
             let p = d.popup.as_ref().unwrap();
             let rows = p.rows.as_ref().unwrap();
-            assert_eq!(
-                rows,
-                &vec!["org_id".to_string(), "name".to_string(), "id".to_string()]
-            );
+            assert_eq!(rows, &vec!["org_id".to_string(), "name".to_string(), "id".to_string()]);
             let draft = p.subs[1]
                 .as_ref()
                 .map(|s| s.read(cx).value().to_string())
                 .unwrap_or_default();
             assert_eq!(draft, "8");
             assert_eq!(
-                d.indexes[0]
-                    .fields
-                    .iter()
-                    .map(|f| f.name.as_str())
-                    .collect::<Vec<_>>(),
+                d.indexes[0].fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
                 vec!["org_id", "name"],
                 "没点确定前模型不动"
             );
@@ -55250,8 +54028,8 @@ COMMIT;"),
             assert!(d.popup.is_none(), "确定后对话框收掉");
             // 格子里的摘要带上前缀长度，DDL 也一样
             assert_eq!(d.indexes[0].fields[1].summary_mysql(), "`name`(8)");
-            let sql =
-                design_index_sql_at(true, "", "users", &d.indexes[0], &d.cols).unwrap_or_default();
+            let sql = design_index_sql_at(true, "", "users", &d.indexes[0], &d.cols)
+                .unwrap_or_default();
             assert!(sql.contains("(`org_id`, `name`(8), `id`)"), "{sql}");
         });
 
@@ -55261,8 +54039,8 @@ COMMIT;"),
             a.design_set_index_kind(did, 0, "FULLTEXT".into(), cx);
             let d = a.opened[0].dstate.as_ref().unwrap();
             assert!(!d.indexes[0].unique, "选 FULLTEXT 后唯一位跟着清掉");
-            let sql =
-                design_index_sql_at(true, "", "users", &d.indexes[0], &d.cols).unwrap_or_default();
+            let sql = design_index_sql_at(true, "", "users", &d.indexes[0], &d.cols)
+                .unwrap_or_default();
             assert!(sql.starts_with("CREATE FULLTEXT INDEX"), "{sql}");
             assert!(!sql.contains("USING"), "{sql}");
         });
@@ -55312,11 +54090,7 @@ COMMIT;"),
         app.update(cx, |a, _| {
             let d = a.opened[0].dstate.as_ref().unwrap();
             assert_eq!(
-                d.indexes[0]
-                    .fields
-                    .iter()
-                    .map(|f| f.name.as_str())
-                    .collect::<Vec<_>>(),
+                d.indexes[0].fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
                 vec!["name", "id"]
             );
             assert_eq!(d.indexes[0].fields[0].sub_part, "8");
@@ -55539,10 +54313,7 @@ COMMIT;"),
             // 当前格「字段」右缘 … → 列选择浮层（FK 勾选面板没有 −）；取消不动模型
             window.click("fk-cell/0/1", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("fk-afford/0/1").is_some(),
-                "当前格带 … 入口"
-            );
+            assert!(window.try_find("fk-afford/0/1").is_some(), "当前格带 … 入口");
             assert!(
                 window.try_find("fk-afford/0/4").is_none(),
                 "非当前格不带入口"
@@ -55550,7 +54321,10 @@ COMMIT;"),
             window.click("fk-afford/0/1", cx);
             window.render_frame(cx);
             assert!(window.try_find("dpopup").is_some(), "列选择浮层");
-            assert!(window.try_find("dpopup-del").is_none(), "FK 勾选面板没有 −");
+            assert!(
+                window.try_find("dpopup-del").is_none(),
+                "FK 勾选面板没有 −"
+            );
             window.click("dpopup-cancel", cx);
             window.render_frame(cx);
             assert!(window.try_find("dpopup").is_none(), "取消关掉浮层");
@@ -55670,7 +54444,9 @@ COMMIT;"),
                     "{sql}"
                 );
                 assert!(
-                    sql.contains("COMMENT ON CONSTRAINT \"fk_org\" ON \"tickets\" IS '组织外键';"),
+                    sql.contains(
+                        "COMMENT ON CONSTRAINT \"fk_org\" ON \"tickets\" IS '组织外键';"
+                    ),
                     "{sql}"
                 );
                 // 外键数：填好后的这一行要算进去
@@ -55720,10 +54496,7 @@ COMMIT;"),
             // 当前格「字段」… → 勾选浮层（网格样式，无 −）；勾一列确定写回
             window.click("un-cell/0/1", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("un-afford/0/1").is_some(),
-                "当前格带 … 入口"
-            );
+            assert!(window.try_find("un-afford/0/1").is_some(), "当前格带 … 入口");
             window.click("un-afford/0/1", cx);
             window.render_frame(cx);
             assert!(window.try_find("dpopup").is_some(), "列选择浮层");
@@ -55916,20 +54689,14 @@ COMMIT;"),
             assert!(window.try_find("qedit").is_some(), "编辑器区已渲染");
             // 参考界面：没跑过查询时整块结果面板都不出现（查询页只有编辑区）
             assert!(window.try_find("qhead").is_none(), "未执行时没有结果面板");
-            assert!(
-                window.try_find("qtab/0").is_none(),
-                "没出结果前没有结果页签"
-            );
+            assert!(window.try_find("qtab/0").is_none(), "没出结果前没有结果页签");
             app.update(cx, |a, cx| {
                 assert_eq!(a.opened.len(), 1);
                 assert_eq!(a.active_tab, 1);
                 let t = &a.opened[0];
                 assert!(t.query);
                 let q = t.qstate.as_ref().unwrap();
-                assert_eq!(
-                    (q.seq, q.db, q.schema, q.pane, q.dirty),
-                    (1, 0, 0, 0, false)
-                );
+                assert_eq!((q.seq, q.db, q.schema, q.pane, q.dirty), (1, 0, 0, 0, false));
                 assert_eq!(q.conn, "本地 MySQL", "无选中连接时取第一个");
                 assert_eq!(q.editor.read(cx).value().to_string(), "");
             });
@@ -56044,7 +54811,12 @@ COMMIT;"),
             app.update(cx, |a, cx| {
                 // BOM 是 Windows 记事本导出的常见前缀，载入时去掉
                 let qid = a
-                    .open_sql_text_in_new_query("\u{feff}SELECT 42;\nSELECT 43;", None, window, cx)
+                    .open_sql_text_in_new_query(
+                        "\u{feff}SELECT 42;\nSELECT 43;",
+                        None,
+                        window,
+                        cx,
+                    )
                     .expect("没有页签时也按第一条连接开新查询页");
                 assert_eq!(a.opened.len(), 1);
                 assert_eq!(a.active_tab, 1);
@@ -56148,18 +54920,12 @@ COMMIT;"),
                 assert_eq!(q.outcomes.len(), 1);
                 let o = &q.outcomes[0];
                 assert_eq!(o.sql, "SELECT 1");
-                assert_eq!(
-                    o.result.as_ref().map(|r| r.len()),
-                    Some(mock::mock_row_count("SELECT 1"))
-                );
+                assert_eq!(o.result.as_ref().map(|r| r.len()), Some(mock::mock_row_count("SELECT 1")));
                 assert_eq!(q.pane, 2, "执行完切到结果页签");
                 let status = DaroApp::query_status_text(q);
                 assert!(status.starts_with("执行成功 · "), "{status}");
                 assert!(status.contains(" 行 · "), "{status}");
-                assert!(
-                    q.started_at.is_some() && q.finished_at.is_some(),
-                    "摘要页有起止时间"
-                );
+                assert!(q.started_at.is_some() && q.finished_at.is_some(), "摘要页有起止时间");
                 let log = q.log.read(cx).value().to_string();
                 assert!(log.starts_with("SELECT 1\n> OK\n> 查询时间: "), "{log}");
             });
@@ -56216,9 +54982,7 @@ COMMIT;"),
                 "qinfo/schema",
                 "qinfo/sql",
             ] {
-                let node = window
-                    .try_find(id)
-                    .unwrap_or_else(|| panic!("信息页缺 {id}"));
+                let node = window.try_find(id).unwrap_or_else(|| panic!("信息页缺 {id}"));
                 assert!(node.bounds().size.width > px(0.), "{id} 宽度为 0");
                 assert!(node.bounds().size.height > px(0.), "{id} 高度为 0");
             }
@@ -56276,10 +55040,7 @@ COMMIT;"),
             assert!(window.try_find("qtab/0").is_some(), "消息页签");
             assert!(window.try_find("qtab/1").is_some(), "摘要页签");
             assert!(window.try_find("qtab/2").is_none(), "写操作不建结果页签");
-            assert!(
-                window.try_find("qsummary").is_some(),
-                "摘要页回报这条写操作"
-            );
+            assert!(window.try_find("qsummary").is_some(), "摘要页回报这条写操作");
             assert!(window.try_find("qcell/0/0/0").is_none());
 
             // 混合脚本：非查询语句不占结果页签，页签号按 outcomes 下标跳号；
@@ -56454,7 +55215,10 @@ COMMIT;"),
             assert!(window.try_find("qsum-detail").is_some());
             window.click("qsum-detail-backdrop", cx);
             window.render_frame(cx);
-            assert!(window.try_find("qsum-detail").is_none(), "点浮层外收起");
+            assert!(
+                window.try_find("qsum-detail").is_none(),
+                "点浮层外收起"
+            );
         })
         .unwrap();
         assert_eq!(cx.windows().len(), 1, "详情是页内浮层，不该开新窗口");
@@ -56566,10 +55330,7 @@ COMMIT;"),
             window.drag(from2, point(from2.x, from2.y + px(200.)), cx);
             window.render_frame(cx);
             let h2 = app.update(cx, |a, _| a.opened[0].qstate.as_ref().unwrap().panel_h);
-            assert!(
-                (h2 - (h1 - 200.)).abs() <= 2.,
-                "下拖 200 → 面板压矮 200：{h1} → {h2}"
-            );
+            assert!((h2 - (h1 - 200.)).abs() <= 2., "下拖 200 → 面板压矮 200：{h1} → {h2}");
             let y2 = window.find("qsplit").bounds().origin.y;
             assert!(
                 (y2 - (from2.y + px(200.))).abs() <= px(2.),
@@ -56614,13 +55375,7 @@ COMMIT;"),
             window.render_frame(cx);
 
             let stored = |a: &DaroApp, slot: u32| -> Option<f32> {
-                a.opened[0]
-                    .dstate
-                    .as_ref()
-                    .unwrap()
-                    .props_h
-                    .get(&slot)
-                    .copied()
+                a.opened[0].dstate.as_ref().unwrap().props_h.get(&slot).copied()
             };
             // 没拖过：不落盘，属性面板保持固有高
             app.update(cx, |a, _| {
@@ -56647,9 +55402,7 @@ COMMIT;"),
             );
             let h_up = app.update(cx, |a, _| stored(a, D_SPLIT_FIELDS).unwrap());
             assert!(h_up > 0., "上拖后面板高落盘: {h_up}");
-            app.update(cx, |a, _| {
-                assert!(a.d_prop_drag.is_none(), "松手后拖动瞬态收掉")
-            });
+            app.update(cx, |a, _| assert!(a.d_prop_drag.is_none(), "松手后拖动瞬态收掉"));
             assert!(
                 window.try_find("dprop-capture").is_none(),
                 "拖动结束撤掉捕获层"
@@ -56673,10 +55426,7 @@ COMMIT;"),
             // 换到「索引」子页拖一把：那边另存一份，字段页那份不动
             window.click("dsub/1", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("dsplit-1").is_some(),
-                "索引子页也有可拖的缝"
-            );
+            assert!(window.try_find("dsplit-1").is_some(), "索引子页也有可拖的缝");
             let from3 = grab(window, 1);
             window.drag(from3, point(from3.x, from3.y - px(80.)), cx);
             window.render_frame(cx);
@@ -56790,10 +55540,7 @@ COMMIT;"),
             let msg_x = window.try_find("qtab/0").unwrap().bounds().origin.x;
             let new_x = window.try_find("qtab/3").unwrap().bounds().origin.x;
             assert!(pin_x < msg_x, "固定页签在最左：{pin_x} < {msg_x}");
-            assert!(
-                msg_x < new_x,
-                "新结果排在消息 / 摘要之后：{msg_x} < {new_x}"
-            );
+            assert!(msg_x < new_x, "新结果排在消息 / 摘要之后：{msg_x} < {new_x}");
         })
         .unwrap();
 
@@ -56912,18 +55659,12 @@ COMMIT;"),
 
         // 无选区：箭头在，菜单三项齐全
         cx.update_window(handle, |_, window, cx| {
-            assert!(
-                window.try_find("qrun-caret").is_some(),
-                "无选区时运行按钮带下拉"
-            );
+            assert!(window.try_find("qrun-caret").is_some(), "无选区时运行按钮带下拉");
             window.click("qrun-caret", cx);
             window.render_frame(cx);
             assert!(window.try_find("qpm/run").is_some(), "运行");
             assert!(window.try_find("qpm/run-stmt").is_some(), "运行当前语句");
-            assert!(
-                window.try_find("qpm/run-continue").is_some(),
-                "遇到错误时继续"
-            );
+            assert!(window.try_find("qpm/run-continue").is_some(), "遇到错误时继续");
         })
         .unwrap();
 
@@ -56939,9 +55680,11 @@ COMMIT;"),
             );
             window.click("qpm/run-continue", cx);
             window.render_frame(cx);
-            assert!(app.update(cx, |a, _| {
-                a.opened[0].qstate.as_ref().unwrap().continue_on_error
-            }));
+            assert!(app.update(cx, |a, _| a.opened[0]
+                .qstate
+                .as_ref()
+                .unwrap()
+                .continue_on_error));
             assert!(window.try_find("qpopup").is_none(), "勾选后菜单收起");
         })
         .unwrap();
@@ -56971,10 +55714,7 @@ COMMIT;"),
             app.update(cx, |a, _| {
                 let q = a.opened[0].qstate.as_ref().unwrap();
                 assert_eq!(
-                    q.outcomes
-                        .iter()
-                        .map(|o| o.sql.as_str())
-                        .collect::<Vec<_>>(),
+                    q.outcomes.iter().map(|o| o.sql.as_str()).collect::<Vec<_>>(),
                     vec!["SELECT 11", "SELECT 22"],
                     "Ctrl+R 跑整篇"
                 );
@@ -57065,10 +55805,7 @@ COMMIT;"),
         // 同一输入恒定
         assert_eq!(asc, sorted_row_order(&data, &cols, Some((6, true))));
         // 列下标越界：防御性恒等
-        assert_eq!(
-            sorted_row_order(&data[..4], &cols, Some((99, true))),
-            vec![0, 1, 2, 3]
-        );
+        assert_eq!(sorted_row_order(&data[..4], &cols, Some((99, true))), vec![0, 1, 2, 3]);
     }
 
     /// 表格首列（行首槽）：点一下选中整行，当前列保持不变。
@@ -57111,11 +55848,7 @@ COMMIT;"),
             );
             app.update(cx, |a, _| {
                 let t = &a.opened[0];
-                assert_eq!(
-                    t.sel.map(|s| s.rect()),
-                    Some((1, 0, 3, last)),
-                    "shift 扩整行"
-                );
+                assert_eq!(t.sel.map(|s| s.rect()), Some((1, 0, 3, last)), "shift 扩整行");
                 assert_eq!(t.cell, (3, 2), "当前列仍不动");
             });
 
@@ -57123,11 +55856,7 @@ COMMIT;"),
             window.drag_to("rowgutter/0", "rowgutter/2", cx);
             app.update(cx, |a, _| {
                 let t = &a.opened[0];
-                assert_eq!(
-                    t.sel.map(|s| s.rect()),
-                    Some((0, 0, 2, last)),
-                    "拖行首槽扩整行"
-                );
+                assert_eq!(t.sel.map(|s| s.rect()), Some((0, 0, 2, last)), "拖行首槽扩整行");
                 assert_eq!(t.cell, (2, 2));
             });
         })
@@ -57147,7 +55876,10 @@ COMMIT;"),
             });
             window.render_frame(cx);
 
-            assert!(window.try_find("thmenu/1").is_none(), "没悬停不画「…」按钮");
+            assert!(
+                window.try_find("thmenu/1").is_none(),
+                "没悬停不画「…」按钮"
+            );
             window.hover("th/1", cx);
             window.render_frame(cx);
             assert!(window.try_find("thmenu/1").is_some(), "悬停列画「…」按钮");
@@ -57163,14 +55895,8 @@ COMMIT;"),
             // 点「…」要真把菜单弹出来；再点一次收掉（无头层浮层不参与命中，菜单项的点击走真窗取证）
             window.click("thmenu/2", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("thmi/2/asc").is_some(),
-                "菜单弹出且有升序项"
-            );
-            assert!(
-                window.try_find("thmi/2/filter").is_some(),
-                "菜单里有添加筛选"
-            );
+            assert!(window.try_find("thmi/2/asc").is_some(), "菜单弹出且有升序项");
+            assert!(window.try_find("thmi/2/filter").is_some(), "菜单里有添加筛选");
             window.click("thmenu/2", cx);
             window.render_frame(cx);
             assert!(
@@ -57497,9 +56223,8 @@ COMMIT;"),
             window.render_frame(cx);
         })
         .unwrap();
-        let (base_value, base_rows) = app.update(cx, |a, _| {
-            (a.opened[0].data[0][1].clone(), a.opened[0].data.len())
-        });
+        let (base_value, base_rows) =
+            app.update(cx, |a, _| (a.opened[0].data[0][1].clone(), a.opened[0].data.len()));
         assert_eq!(app.update(cx, |a, _| a.grid_undo_state()), (false, false));
 
         // 就地编辑改一格
@@ -57527,10 +56252,7 @@ COMMIT;"),
             assert!(!t.dirty(), "全撤后回到基线");
             assert_eq!(a.grid_undo_state(), (false, true));
             let (_, status) = a.table_page_status(t);
-            assert!(
-                !status.contains("待应用"),
-                "退回基线后不再报待应用：{status}"
-            );
+            assert!(!status.contains("待应用"), "退回基线后不再报待应用：{status}");
         });
 
         // 重做：改动回来；再撤销，重做栈清空
@@ -57562,9 +56284,7 @@ COMMIT;"),
         app.update(cx, |a, cx| a.grid_insert_row(cx));
         app.update(cx, |a, _| assert_eq!(a.opened[0].inserted.len(), 1));
         app.update(cx, |a, cx| a.grid_undo(cx));
-        app.update(cx, |a, _| {
-            assert!(a.opened[0].inserted.is_empty(), "撤销收回新行")
-        });
+        app.update(cx, |a, _| assert!(a.opened[0].inserted.is_empty(), "撤销收回新行"));
 
         app.update(cx, |a, _| a.opened[0].cell = (2, 0));
         let row2 = app.update(cx, |a, _| a.opened[0].data[2].clone());
@@ -57595,6 +56315,7 @@ COMMIT;"),
         });
     }
 
+
     #[gpui_kit::test]
     fn table_grid_reorder_resize_persist_client_side(cx: &mut TestAppContext) {
         isolate_store("gridlayout");
@@ -57606,9 +56327,7 @@ COMMIT;"),
                     a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx);
                 });
                 window.render_frame(cx);
-                app.update(cx, |a, _| {
-                    (a.opened[0].cols.clone(), a.opened[0].data.clone())
-                })
+                app.update(cx, |a, _| (a.opened[0].cols.clone(), a.opened[0].data.clone()))
             })
             .unwrap();
 
@@ -57798,9 +56517,7 @@ COMMIT;"),
             window.render_frame(cx);
         })
         .unwrap();
-        app.update(cx, |a, _| {
-            assert!(a.col_drag.is_none(), "松手后拖动状态清掉")
-        });
+        app.update(cx, |a, _| assert!(a.col_drag.is_none(), "松手后拖动状态清掉"));
     }
 
     #[gpui_kit::test]
@@ -57871,12 +56588,7 @@ COMMIT;"),
         .unwrap();
         cx.update_window(handle, |_, window, cx| {
             app.update(cx, |a, cx| {
-                let input = a
-                    .cell_editing
-                    .as_ref()
-                    .expect("再次双击进编辑")
-                    .input
-                    .clone();
+                let input = a.cell_editing.as_ref().expect("再次双击进编辑").input.clone();
                 input.update(cx, |s, cx| s.set_value("nope", window, cx));
                 a.cancel_cell_edit(cx);
                 let t = &a.opened[0];
@@ -57896,9 +56608,7 @@ COMMIT;"),
         let (handle, app) = open_app(cx);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
             window.render_frame(cx);
             window.double_click("cell/0/1", cx);
         })
@@ -57971,9 +56681,7 @@ COMMIT;"),
         let (handle, app) = open_app(cx);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
             window.render_frame(cx);
             window.right_click("cell/1/1", cx);
         })
@@ -58014,7 +56722,9 @@ COMMIT;"),
             window.click(10usize, cx);
         })
         .unwrap();
-        let copied = app.update(cx, |_, cx| cx.read_from_clipboard().and_then(|i| i.text()));
+        let copied = app.update(cx, |_, cx| {
+            cx.read_from_clipboard().and_then(|i| i.text())
+        });
         assert_eq!(copied.as_deref(), Some(col_name.as_str()));
 
         // 6 = 「添加记录」
@@ -58278,7 +56988,10 @@ COMMIT;"),
                 rec.origin.x + rec.size.width <= version.origin.x,
                 "记录徽章压到右侧控件上：rec={rec:?} version={version:?}"
             );
-            let left = window.try_find("status-left").expect("左格应可见").bounds();
+            let left = window
+                .try_find("status-left")
+                .expect("左格应可见")
+                .bounds();
             assert!(
                 left.size.width >= px(200.),
                 "左格被长 SQL 压扁，不再与侧栏对齐：left={left:?}"
@@ -58331,9 +57044,7 @@ COMMIT;"),
         cx.update(|cx| wire_global_keys(app.clone(), handle, cx));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
             window.render_frame(cx);
             app.update(cx, |a, _| {
                 let t = a.opened.first_mut().unwrap();
@@ -58528,9 +57239,7 @@ COMMIT;"),
 
         // 打开表：真列 + 真行 + rowid
         cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
         })
         .unwrap();
         settle(cx, handle);
@@ -58552,16 +57261,9 @@ COMMIT;"),
         });
         settle(cx, handle);
         app.update(cx, |a, _| {
-            let page = crate::sqlite_driver::select_table(
-                "SQLite 端到端",
-                "main",
-                "member",
-                None,
-                &[],
-                0,
-                10,
-            )
-            .unwrap();
+            let page =
+                crate::sqlite_driver::select_table("SQLite 端到端", "main", "member", None, &[], 0, 10)
+                    .unwrap();
             assert_eq!(page.rows[0][1], "阿离改");
             assert!(!a.opened[0].dirty());
         });
@@ -58574,16 +57276,9 @@ COMMIT;"),
         });
         settle(cx, handle);
         app.update(cx, |a, _| {
-            let page = crate::sqlite_driver::select_table(
-                "SQLite 端到端",
-                "main",
-                "member",
-                None,
-                &[],
-                0,
-                10,
-            )
-            .unwrap();
+            let page =
+                crate::sqlite_driver::select_table("SQLite 端到端", "main", "member", None, &[], 0, 10)
+                    .unwrap();
             assert_eq!(page.rows.len(), 1);
             assert_eq!(a.opened[0].data.len(), 1);
         });
@@ -58596,16 +57291,9 @@ COMMIT;"),
         });
         settle(cx, handle);
         app.update(cx, |a, _| {
-            let page = crate::sqlite_driver::select_table(
-                "SQLite 端到端",
-                "main",
-                "member",
-                None,
-                &[],
-                0,
-                10,
-            )
-            .unwrap();
+            let page =
+                crate::sqlite_driver::select_table("SQLite 端到端", "main", "member", None, &[], 0, 10)
+                    .unwrap();
             assert_eq!(page.rows.len(), 2);
             assert!(page.rows.iter().any(|r| r[1] == "新成员"));
             assert!(!a.opened[0].dirty());
@@ -58620,15 +57308,7 @@ COMMIT;"),
         let qid = cx
             .update_window(handle, |_, window, cx| {
                 app.update(cx, |a, cx| {
-                    let editor = a
-                        .opened
-                        .last()
-                        .unwrap()
-                        .qstate
-                        .as_ref()
-                        .unwrap()
-                        .editor
-                        .clone();
+                    let editor = a.opened.last().unwrap().qstate.as_ref().unwrap().editor.clone();
                     editor.update(cx, |s, cx| {
                         s.set_value("SELECT count(*) AS n FROM member".to_string(), window, cx)
                     });
@@ -58838,19 +57518,10 @@ COMMIT;"),
         let (db_ix, schema_ix, member_ix) = app.update(cx, |a, _| {
             let conn = &a.conns[0];
             let dbs = catalog::databases(conn);
-            let db_ix = dbs
-                .iter()
-                .position(|d| *d == TEST_DB)
-                .expect("测试库在库清单里");
+            let db_ix = dbs.iter().position(|d| *d == TEST_DB).expect("测试库在库清单里");
             let schemas = catalog::schemas(conn, TEST_DB);
-            let schema_ix = schemas
-                .iter()
-                .position(|s| *s == "public")
-                .expect("public 在模式清单里");
-            assert!(
-                !schemas.iter().any(|s| s.starts_with("pg_")),
-                "系统模式不列：{schemas:?}"
-            );
+            let schema_ix = schemas.iter().position(|s| *s == "public").expect("public 在模式清单里");
+            assert!(!schemas.iter().any(|s| s.starts_with("pg_")), "系统模式不列：{schemas:?}");
 
             let tables = catalog::objects(conn, TEST_DB, "public", 0);
             for t in ["member", "gen", "nopath", "pair", "wide"] {
@@ -58859,10 +57530,7 @@ COMMIT;"),
             assert!(catalog::objects(conn, TEST_DB, "public", 1).contains(&"v_member"));
             assert!(catalog::objects(conn, TEST_DB, "public", 2).contains(&"mv_member"));
             assert!(catalog::objects(conn, TEST_DB, "public", 3).contains(&"add2"));
-            assert!(
-                catalog::objects(conn, TEST_DB, "public", 4).is_empty(),
-                "查询节点不由目录出"
-            );
+            assert!(catalog::objects(conn, TEST_DB, "public", 4).is_empty(), "查询节点不由目录出");
 
             let cols = catalog::table_columns(conn, TEST_DB, "public", "member");
             assert_eq!(
@@ -58887,10 +57555,7 @@ COMMIT;"),
         app.update(cx, |a, _| {
             let t = &a.opened[0];
             assert_eq!(t.data.len(), 3, "夹具 3 行");
-            assert_eq!(
-                t.page.as_ref().map(|p| (p.page_no, p.total.clone())),
-                Some((0, Some(3)))
-            );
+            assert_eq!(t.page.as_ref().map(|p| (p.page_no, p.total.clone())), Some((0, Some(3))));
             assert_eq!(t.row_keys.len(), 3);
             assert!(
                 t.row_keys.iter().all(|k| k.len() == 1 && !k[0].is_empty()),
@@ -58918,10 +57583,7 @@ COMMIT;"),
                 ["青梧", "北辰"],
                 "ORDER BY id DESC 在服务端做"
             );
-            assert_eq!(
-                (desc.keys[0].as_slice(), total),
-                (&["3".to_string()][..], 3)
-            );
+            assert_eq!((desc.keys[0].as_slice(), total), (&["3".to_string()][..], 3));
 
             let (hit, hit_total) = load_table_page(
                 c,
@@ -58938,8 +57600,10 @@ COMMIT;"),
             assert_eq!(hit.rows[0][2], "91.50", "numeric 按服务端文本原样");
             assert_eq!(hit.rows[0][4], "NULL", "真 NULL 打字面");
 
-            let (tail, tail_total) =
-                load_table_page(c, TEST_DB, "public", "member", None, &[], 2, 2).unwrap();
+            let (tail, tail_total) = load_table_page(
+                c, TEST_DB, "public", "member", None, &[], 2, 2,
+            )
+            .unwrap();
             assert_eq!((tail.rows.len(), tail_total), (1, 3), "末页只回剩下的行");
         });
 
@@ -58963,11 +57627,7 @@ COMMIT;"),
         settle(cx, handle);
         app.update(cx, |a, _| {
             let p = a.opened[0].page.as_ref().unwrap();
-            assert_eq!(
-                (a.opened[0].data.len(), p.total),
-                (2, Some(2)),
-                "删的是真库那一行"
-            );
+            assert_eq!((a.opened[0].data.len(), p.total), (2, Some(2)), "删的是真库那一行");
         });
 
         // 新增 → ✓：标识列不送，由服务端生成
@@ -58985,11 +57645,7 @@ COMMIT;"),
         settle(cx, handle);
         app.update(cx, |a, _| {
             let names: Vec<String> = a.opened[0].data.iter().map(|r| r[1].clone()).collect();
-            assert_eq!(
-                names,
-                ["阿离改", "北辰", "新兄弟"],
-                "改 / 删 / 增都落在真库"
-            );
+            assert_eq!(names, ["阿离改", "北辰", "新兄弟"], "改 / 删 / 增都落在真库");
         });
 
         // 查询页：新建就落在连接配置的库，执行走后台线程
@@ -59001,11 +57657,7 @@ COMMIT;"),
         app.update(cx, |a, _| {
             let q = a.opened.last().unwrap().qstate.as_ref().unwrap();
             assert_eq!(q.conn, "真机 PG");
-            assert_eq!(
-                catalog::databases(&a.conns[0])[q.db],
-                TEST_DB,
-                "默认库 = 配置的库"
-            );
+            assert_eq!(catalog::databases(&a.conns[0])[q.db], TEST_DB, "默认库 = 配置的库");
             assert_eq!(
                 catalog::schemas(&a.conns[0], TEST_DB)[q.schema],
                 "public",
@@ -59015,15 +57667,7 @@ COMMIT;"),
         let qid = cx
             .update_window(handle, |_, window, cx| {
                 app.update(cx, |a, cx| {
-                    let editor = a
-                        .opened
-                        .last()
-                        .unwrap()
-                        .qstate
-                        .as_ref()
-                        .unwrap()
-                        .editor
-                        .clone();
+                    let editor = a.opened.last().unwrap().qstate.as_ref().unwrap().editor.clone();
                     editor.update(cx, |s, cx| {
                         s.set_value("SELECT count(*) AS n FROM member".to_string(), window, cx)
                     });
@@ -59052,25 +57696,17 @@ COMMIT;"),
             tables.iter().position(|t| *t == "nopath").unwrap()
         });
         cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, db_ix, schema_ix, 0, nopath_ix), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, db_ix, schema_ix, 0, nopath_ix), cx));
         })
         .unwrap();
         settle(cx, handle);
         app.update(cx, |a, cx| {
             let ix = a.opened.len() - 1;
             a.active_tab = ix + 1;
-            assert!(
-                a.opened[ix].row_keys.iter().all(|k| k.is_empty()),
-                "无主键表没有行标识"
-            );
+            assert!(a.opened[ix].row_keys.iter().all(|k| k.is_empty()), "无主键表没有行标识");
             std::sync::Arc::make_mut(&mut a.opened[ix].data[0])[0] = "改不动".into();
             a.grid_apply(cx);
-            assert_eq!(
-                a.opened[ix].data[0][0], "改不动",
-                "写回被拦下，工作集保持原样"
-            );
+            assert_eq!(a.opened[ix].data[0][0], "改不动", "写回被拦下，工作集保持原样");
         });
 
         app.update(cx, |a, _| backend::close_connection(&a.conns[0]));
@@ -59137,11 +57773,7 @@ COMMIT;"),
             (role_design::MemberDir::MemberOf, &bundle.member_of),
             (role_design::MemberDir::Members, &bundle.members),
         ] {
-            let page = if dir == role_design::MemberDir::MemberOf {
-                "成员属于"
-            } else {
-                "成员"
-            };
+            let page = if dir == role_design::MemberDir::MemberOf { "成员属于" } else { "成员" };
             assert!(!rows.is_empty(), "{page}页该列出全部角色");
             assert!(
                 rows.iter().all(|r| r.name != "pg_read_all_data"),
@@ -59203,15 +57835,7 @@ COMMIT;"),
         let qid = app.update(cx, |a, _| a.opened.last().unwrap().qid);
         cx.update_window(handle, |_, window, cx| {
             app.update(cx, |a, cx| {
-                let ed = a
-                    .opened
-                    .last()
-                    .unwrap()
-                    .qstate
-                    .as_ref()
-                    .unwrap()
-                    .editor
-                    .clone();
+                let ed = a.opened.last().unwrap().qstate.as_ref().unwrap().editor.clone();
                 ed.update(cx, |s, cx| {
                     s.set_value("SELECT 1;\nSELECT 2".to_string(), window, cx)
                 });
@@ -59320,9 +57944,7 @@ COMMIT;"),
         });
         settle(cx, handle);
         cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
         })
         .unwrap();
         settle(cx, handle);
@@ -59332,10 +57954,7 @@ COMMIT;"),
             let t = &a.opened[0];
             assert_eq!(t.data.len(), REMOTE_PAGE_SIZE, "只取当前页");
             let p = t.page.as_ref().unwrap();
-            assert_eq!(
-                (p.page_no, p.page_size, p.total),
-                (0, REMOTE_PAGE_SIZE, None)
-            );
+            assert_eq!((p.page_no, p.page_size, p.total), (0, REMOTE_PAGE_SIZE, None));
             let (sql, status) = a.table_page_status(t);
             assert!(sql.contains("LIMIT 1000 OFFSET 0"), "{sql}");
             assert!(status.contains("于第 1 页"), "{status}");
@@ -59380,9 +57999,7 @@ COMMIT;"),
         });
 
         // 脏页拦住翻页（改了会被下一次取数覆盖）
-        app.update(cx, |a, _| {
-            std::sync::Arc::make_mut(&mut a.opened[0].data[0])[1] = "脏".into()
-        });
+        app.update(cx, |a, _| std::sync::Arc::make_mut(&mut a.opened[0].data[0])[1] = "脏".into());
         app.update(cx, |a, cx| a.grid_page_to(0, cx));
         app.update(cx, |a, cx| {
             assert_eq!(
@@ -59423,7 +58040,8 @@ COMMIT;"),
     #[gpui_kit::test]
     fn sqlite_last_page_counts_on_demand(cx: &mut TestAppContext) {
         isolate_store("sqlite-lastpage");
-        let db = std::env::temp_dir().join(format!("daro_rs_lastpage_{}.db", std::process::id()));
+        let db =
+            std::env::temp_dir().join(format!("daro_rs_lastpage_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&db);
         let path = db.to_string_lossy().to_string();
         crate::sqlite_driver::open("sqlite-lastpage-seed", &path).unwrap();
@@ -59476,9 +58094,7 @@ COMMIT;"),
                 .expect("目录里有 big")
         });
         cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, big), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, big), cx));
         })
         .unwrap();
         settle(cx, handle);
@@ -59534,9 +58150,7 @@ COMMIT;"),
                 .expect("目录里有 even")
         });
         cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, even), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, even), cx));
         })
         .unwrap();
         settle(cx, handle);
@@ -59545,11 +58159,7 @@ COMMIT;"),
         app.update(cx, |a, _| {
             let t = a.opened.last().unwrap();
             let p = t.page.as_ref().unwrap();
-            assert_eq!(
-                (p.page_no, p.total),
-                (0, Some(1000)),
-                "空页补出总数，人不动"
-            );
+            assert_eq!((p.page_no, p.total), (0, Some(1000)), "空页补出总数，人不动");
             assert_eq!(t.data.len(), 1000);
             let (_, status) = a.table_page_status(t);
             assert!(status.contains("共 1000 条"), "{status}");
@@ -59573,9 +58183,7 @@ COMMIT;"),
         })
         .unwrap();
         cx.update_window(handle, |_, window, cx| {
-            let ed = app.update(cx, |a, _| {
-                a.opened[0].qstate.as_ref().unwrap().editor.clone()
-            });
+            let ed = app.update(cx, |a, _| a.opened[0].qstate.as_ref().unwrap().editor.clone());
             ed.update(cx, |s, cx| {
                 s.set_value("select a,b from t where a>1 and b<2", window, cx)
             });
@@ -59608,9 +58216,7 @@ COMMIT;"),
         })
         .unwrap();
         cx.update_window(handle, |_, window, cx| {
-            let ed = app.update(cx, |a, _| {
-                a.opened[0].qstate.as_ref().unwrap().editor.clone()
-            });
+            let ed = app.update(cx, |a, _| a.opened[0].qstate.as_ref().unwrap().editor.clone());
             ed.update(cx, |s, cx| s.set_value(SQL, window, cx));
             window.render_frame(cx);
             window.click("qp/pretty", cx);
@@ -59626,14 +58232,7 @@ COMMIT;"),
         .unwrap();
         app.update(cx, |a, cx| {
             assert_eq!(
-                a.opened[0]
-                    .qstate
-                    .as_ref()
-                    .unwrap()
-                    .editor
-                    .read(cx)
-                    .value()
-                    .to_string(),
+                a.opened[0].qstate.as_ref().unwrap().editor.read(cx).value().to_string(),
                 SQL,
                 "Ctrl+Z 撤掉美化，正文回到美化前"
             );
@@ -59653,9 +58252,7 @@ COMMIT;"),
             window.render_frame(cx);
             app.update(cx, |a, cx| a.open_query_tab(None, window, cx));
             window.render_frame(cx);
-            let ed = app.update(cx, |a, _| {
-                a.opened[0].qstate.as_ref().unwrap().editor.clone()
-            });
+            let ed = app.update(cx, |a, _| a.opened[0].qstate.as_ref().unwrap().editor.clone());
             ed.update(cx, |s, cx| s.set_value(SQL, window, cx));
             window.render_frame(cx);
             // 菜单条平时收在 ☰ 里，点开才铺开（「文件」菜单随 ☰ 一起弹出）
@@ -59948,17 +58545,11 @@ COMMIT;"),
             window.click("sc-options", cx);
             window.render_frame(cx);
             assert!(
-                window
-                    .within("popup-menu")
-                    .try_find_by_label("表")
-                    .is_some(),
+                window.within("popup-menu").try_find_by_label("表").is_some(),
                 "要有「表」"
             );
             assert!(
-                window
-                    .within("popup-menu")
-                    .try_find_by_label("视图")
-                    .is_some(),
+                window.within("popup-menu").try_find_by_label("视图").is_some(),
                 "要有「视图」"
             );
             assert!(
@@ -59969,10 +58560,7 @@ COMMIT;"),
                 "SQLite 没有实体化视图"
             );
             assert!(
-                window
-                    .within("popup-menu")
-                    .try_find_by_label("函数")
-                    .is_none(),
+                window.within("popup-menu").try_find_by_label("函数").is_none(),
                 "SQLite 没有函数"
             );
             assert!(
@@ -59985,11 +58573,7 @@ COMMIT;"),
             window.within("popup-menu").click(0usize, cx);
             window.render_frame(cx);
             let opts = dialog_view.read(cx).debug_opts();
-            assert_eq!(
-                opts,
-                [false, true, true, true, true],
-                "点「表」要取消勾选：{opts:?}"
-            );
+            assert_eq!(opts, [false, true, true, true, true], "点「表」要取消勾选：{opts:?}");
             dialog_view.update(cx, |this, cx| {
                 this.debug_set_scope(false, false);
                 cx.notify();
@@ -60020,9 +58604,7 @@ COMMIT;"),
             .unwrap();
             cx.run_until_parked();
             done = cx
-                .update_window(dialog, |_, window, _| {
-                    window.try_find("sc-compare").is_some()
-                })
+                .update_window(dialog, |_, window, _| window.try_find("sc-compare").is_some())
                 .unwrap();
             if done {
                 break;
@@ -60041,10 +58623,7 @@ COMMIT;"),
             })
             .unwrap();
         assert!(rows.0, "结果页要有「全部对象」行");
-        assert!(
-            rows.1 && rows.2 && rows.3,
-            "三个对象（demo 改动、only_src 新增、wide 改动）都要列出来"
-        );
+        assert!(rows.1 && rows.2 && rows.3, "三个对象（demo 改动、only_src 新增、wide 改动）都要列出来");
         cx.update_window(dialog, |_, window, cx| {
             window.click("sc-obj-2", cx);
             for _ in 0..5 {
@@ -60077,10 +58656,7 @@ COMMIT;"),
             );
             for id in ["sc-ddl-src", "sc-ddl-dst"] {
                 let pane = bounds(id);
-                assert_eq!(
-                    pane.origin.y, body.origin.y,
-                    "{id} 不能因为行多就居中漂到清单上"
-                );
+                assert_eq!(pane.origin.y, body.origin.y, "{id} 不能因为行多就居中漂到清单上");
                 assert!(
                     pane.size.height <= body.size.height,
                     "{id} 高度要收回正文槽，内部自己滚：{:?}",
@@ -60108,18 +58684,9 @@ COMMIT;"),
         cx.update_window(dialog, |_, window, cx| {
             window.click("sc-next", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("sc-deploy").is_some(),
-                "「下一步」要进部署页"
-            );
-            assert!(
-                window.try_find("sc-deploy-script").is_some(),
-                "默认显示部署脚本"
-            );
-            assert!(
-                window.try_find("sc-deploy-copy").is_some(),
-                "部署页要能复制脚本"
-            );
+            assert!(window.try_find("sc-deploy").is_some(), "「下一步」要进部署页");
+            assert!(window.try_find("sc-deploy-script").is_some(), "默认显示部署脚本");
+            assert!(window.try_find("sc-deploy-copy").is_some(), "部署页要能复制脚本");
             window.click("sc-deploy-tab-1", cx);
             window.render_frame(cx);
             assert!(
@@ -60153,10 +58720,7 @@ COMMIT;"),
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let (n, ok, busy) = cx.update(|cx| dialog_view.read(cx).debug_deploy());
-        assert!(
-            done && n > 0 && !busy,
-            "部署要跑完并留下回执：{n} 条 / busy={busy}"
-        );
+        assert!(done && n > 0 && !busy, "部署要跑完并留下回执：{n} 条 / busy={busy}");
         assert_eq!(ok, n, "部署语句不该有失败：{n} 条里只有 {ok} 条成功");
         // 开始后停在消息日志：计数还在，日志给出 --Start-- / Executed Query / --End--
         cx.update_window(dialog, |_, window, _| {
@@ -60343,9 +58907,7 @@ COMMIT;"),
                 .unwrap();
                 cx.run_until_parked();
                 if cx
-                    .update_window(dialog, |_, window, _| {
-                        window.try_find("sc-compare").is_some()
-                    })
+                    .update_window(dialog, |_, window, _| window.try_find("sc-compare").is_some())
                     .unwrap()
                 {
                     compared = true;
@@ -60363,10 +58925,7 @@ COMMIT;"),
         cx.update_window(dialog, |_, window, cx| {
             window.click("sc-next", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("sc-deploy").is_some(),
-                "「下一步」要进部署页"
-            );
+            assert!(window.try_find("sc-deploy").is_some(), "「下一步」要进部署页");
             window.click("sc-deploy-copy", cx);
             window.render_frame(cx);
         })
@@ -60400,15 +58959,11 @@ COMMIT;"),
         let cast = script
             .find("USING CAST(\"decision\" AS integer)")
             .expect("decision 要带 USING");
+        assert!(drop_default < cast, "DROP DEFAULT 要在改类型之前：\n{script}");
         assert!(
-            drop_default < cast,
-            "DROP DEFAULT 要在改类型之前：\n{script}"
-        );
-        assert!(
-            !script.lines().any(|l| l
-                .trim_start()
-                .to_ascii_uppercase()
-                .starts_with("DROP TABLE")),
+            !script
+                .lines()
+                .any(|l| l.trim_start().to_ascii_uppercase().starts_with("DROP TABLE")),
             "目标端多出的表不能被直接删：\n{script}"
         );
 
@@ -60433,10 +58988,7 @@ COMMIT;"),
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let (n, ok, busy) = cx.update(|cx| dialog_view.read(cx).debug_deploy());
-        assert!(
-            done && n > 0 && !busy,
-            "部署要跑完并留下回执：{n} 条 / busy={busy}"
-        );
+        assert!(done && n > 0 && !busy, "部署要跑完并留下回执：{n} 条 / busy={busy}");
         assert_eq!(ok, n, "部署语句不该有失败：{n} 条里只有 {ok} 条成功");
 
         // 部署结果直接读目标库系统目录核对（不信任回执，也不信任界面）
@@ -60477,32 +59029,42 @@ COMMIT;"),
             "新增 status 要带默认值：{cols:?}"
         );
 
-        let indexes = col("SELECT indexname FROM pg_indexes
+        let indexes = col(
+            "SELECT indexname FROM pg_indexes
              WHERE schemaname = 'public' AND tablename = 'customers'
-             ORDER BY indexname");
+             ORDER BY indexname",
+        );
         assert_eq!(
             indexes,
             ["customers_email_ix", "customers_name_ux", "customers_pkey"],
             "索引应只留源端口径：{indexes:?}"
         );
 
-        let tables = col("SELECT tablename FROM pg_tables
-             WHERE schemaname = 'public' ORDER BY tablename");
+        let tables = col(
+            "SELECT tablename FROM pg_tables
+             WHERE schemaname = 'public' ORDER BY tablename",
+        );
         assert_eq!(
             tables,
             ["customers", "only_dst", "only_src"],
             "只补源端对象、目标端多出的表要留着：{tables:?}"
         );
-        let views = col("SELECT viewname FROM pg_views
-             WHERE schemaname = 'public' ORDER BY viewname");
+        let views = col(
+            "SELECT viewname FROM pg_views
+             WHERE schemaname = 'public' ORDER BY viewname",
+        );
         assert_eq!(views, ["v_active"], "视图没同步过去：{views:?}");
-        let mvs = col("SELECT matviewname FROM pg_matviews
-             WHERE schemaname = 'public' ORDER BY matviewname");
+        let mvs = col(
+            "SELECT matviewname FROM pg_matviews
+             WHERE schemaname = 'public' ORDER BY matviewname",
+        );
         assert_eq!(mvs, ["mv_people"], "实体化视图没同步过去：{mvs:?}");
-        let funcs = col("SELECT p.proname FROM pg_proc p
+        let funcs = col(
+            "SELECT p.proname FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE n.nspname = 'public' AND p.prokind = 'f'
-             ORDER BY p.proname");
+             ORDER BY p.proname",
+        );
         assert_eq!(funcs, ["fn_double"], "函数没同步过去：{funcs:?}");
         let data = col("SELECT count(*)::text FROM customers");
         assert_eq!(data, ["1"], "结构同步不该动数据：{data:?}");
@@ -60522,9 +59084,7 @@ COMMIT;"),
             .unwrap();
             cx.run_until_parked();
             if cx
-                .update_window(dialog, |_, window, _| {
-                    window.try_find("sc-compare").is_some()
-                })
+                .update_window(dialog, |_, window, _| window.try_find("sc-compare").is_some())
                 .unwrap()
             {
                 refreshed = true;
@@ -60546,11 +59106,7 @@ COMMIT;"),
                 .and_then(|item| item.text())
                 .unwrap_or_default()
         });
-        let second = if copied == "sentinel" {
-            String::new()
-        } else {
-            copied
-        };
+        let second = if copied == "sentinel" { String::new() } else { copied };
         eprintln!("第二次比较的部署脚本：\n{second}");
         let executable: Vec<&str> = second
             .lines()
@@ -60573,8 +59129,7 @@ COMMIT;"),
         let (handle, app) = open_app(cx);
         let (mut src_conn, src_path) = sqlite_fixture("sc_sw_a", &["CREATE TABLE ta (id INTEGER)"]);
         let (mut dst_conn, dst_path) = sqlite_fixture("sc_sw_b", &["CREATE TABLE tb (id INTEGER)"]);
-        let (mut third_conn, third_path) =
-            sqlite_fixture("sc_sw_c", &["CREATE TABLE tc (id INTEGER)"]);
+        let (mut third_conn, third_path) = sqlite_fixture("sc_sw_c", &["CREATE TABLE tc (id INTEGER)"]);
         src_conn.name = "cmp-a".into();
         dst_conn.name = "cmp-b".into();
         third_conn.name = "cmp-c".into();
@@ -60660,10 +59215,7 @@ COMMIT;"),
         let sides = cx.update(|cx| dialog_view.read(cx).debug_sides());
         assert_eq!(sides[0].0, "cmp-a", "换目标不该动源端：{sides:?}");
         assert_eq!(sides[1].0, "cmp-c", "目标连接要真的换成第三条：{sides:?}");
-        assert_eq!(
-            sides[1].1, "main",
-            "切换后要按新连接重新拉库清单：{sides:?}"
-        );
+        assert_eq!(sides[1].1, "main", "切换后要按新连接重新拉库清单：{sides:?}");
 
         // ── 同一套组合框：打开回填当前值并全选，键入即过滤 ──────────
         cx.update_window(dialog, |_, window, cx| {
@@ -60714,10 +59266,7 @@ COMMIT;"),
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let sides = cx.update(|cx| dialog_view.read(cx).debug_sides());
-        assert_eq!(
-            sides[1].0, "cmp-x1",
-            "回车要取筛选后高亮的第二条：{sides:?}"
-        );
+        assert_eq!(sides[1].0, "cmp-x1", "回车要取筛选后高亮的第二条：{sides:?}");
         assert_eq!(sides[1].1, "main", "换连接后仍按新连接拉库清单：{sides:?}");
 
         // Esc 先收下拉，不关窗（与查询页组合框一致）
@@ -60731,7 +59280,10 @@ COMMIT;"),
             );
             window.press("escape", cx);
             window.render_frame(cx);
-            assert!(window.try_find("sc-pop-1-0").is_none(), "Esc 要收起下拉");
+            assert!(
+                window.try_find("sc-pop-1-0").is_none(),
+                "Esc 要收起下拉"
+            );
         })
         .unwrap();
         assert_eq!(cx.windows().len(), 2, "Esc 只收下拉，不关结构同步窗");
@@ -61017,19 +59569,23 @@ COMMIT;"),
             window.click("options-search", cx);
             window.input("ayu", cx);
             window.render_frame(cx);
-            assert!(window.try_find("options-nav-1").is_some(), "主题分组该留下");
-            for gone in [
-                "options-nav-0",
-                "options-nav-2",
-                "options-nav-3",
-                "options-nav-5",
-            ] {
-                assert!(window.try_find(gone).is_none(), "搜索「ayu」应滤掉 {gone}");
+            assert!(
+                window.try_find("options-nav-1").is_some(),
+                "主题分组该留下"
+            );
+            for gone in ["options-nav-0", "options-nav-2", "options-nav-3", "options-nav-5"] {
+                assert!(
+                    window.try_find(gone).is_none(),
+                    "搜索「ayu」应滤掉 {gone}"
+                );
             }
             window.click("options-search-clear", cx);
             window.render_frame(cx);
             for back in ["options-nav-0", "options-nav-2", "options-nav-5"] {
-                assert!(window.try_find(back).is_some(), "清空搜索后 {back} 该回来");
+                assert!(
+                    window.try_find(back).is_some(),
+                    "清空搜索后 {back} 该回来"
+                );
             }
             window.click("options-cancel", cx);
             window.render_frame(cx);
@@ -61487,10 +60043,7 @@ COMMIT;"),
         cx.update_window(ext, |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("ext-state-0").is_some(),
-                "开的是扩展窗（状态筛选条在）"
-            );
+            assert!(window.try_find("ext-state-0").is_some(), "开的是扩展窗（状态筛选条在）");
             for slug in [
                 "ext-card-mysql",
                 "ext-card-postgresql",
@@ -61538,20 +60091,14 @@ COMMIT;"),
             window.input("redis", cx);
             window.render_frame(cx);
             assert!(window.try_find("ext-card-redis").is_some());
-            assert!(
-                window.try_find("ext-card-mysql").is_none(),
-                "搜索滤掉不匹配的卡"
-            );
+            assert!(window.try_find("ext-card-mysql").is_none(), "搜索滤掉不匹配的卡");
 
             // 清空搜索：逐字退格
             for _ in 0.."redis".len() {
                 window.press("backspace", cx);
             }
             window.render_frame(cx);
-            assert!(
-                window.try_find("ext-card-mysql").is_some(),
-                "清空搜索后全部回来"
-            );
+            assert!(window.try_find("ext-card-mysql").is_some(), "清空搜索后全部回来");
 
             // 内置驱动直开新建连接：跳过类型选择，默认端口已补
             window.click("ext-connect-mysql", cx);
@@ -61566,10 +60113,7 @@ COMMIT;"),
             window.render_frame(cx);
             window.render_frame(cx);
             assert!(window.try_find("ok").is_some(), "直接落在表单页");
-            assert!(
-                window.try_find("back").is_none(),
-                "没有类型选择页，不留「上一步」"
-            );
+            assert!(window.try_find("back").is_none(), "没有类型选择页，不留「上一步」");
             // 连接窗是从扩展窗里开的，先激活它，键输入才落到本窗的输入框
             window.activate_window();
             window.render_frame(cx);
@@ -61671,7 +60215,11 @@ COMMIT;"),
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
-            for label in ["提供 daro 反馈意见...", "检查更新...", "关于..."] {
+            for label in [
+                "提供 daro 反馈意见...",
+                "检查更新...",
+                "关于...",
+            ] {
                 assert!(
                     window.try_find_by_label(label).is_some(),
                     "帮助菜单缺「{label}」"
@@ -61743,10 +60291,7 @@ COMMIT;"),
                 window.try_find("update-check").is_some(),
                 "桩返回无更新时应落到「已是最新版本」并给重查入口"
             );
-            assert!(
-                window.try_find("update-tab-log").is_some(),
-                "更新日志标签在"
-            );
+            assert!(window.try_find("update-tab-log").is_some(), "更新日志标签在");
             window.click("update-close", cx);
             window.render_frame(cx);
         })
@@ -61795,10 +60340,7 @@ COMMIT;"),
                     "编辑菜单缺「{label}」"
                 );
             }
-            assert!(
-                window.try_find_by_label("删除").is_none(),
-                "截图里没有「删除」"
-            );
+            assert!(window.try_find_by_label("删除").is_none(), "截图里没有「删除」");
         })
         .unwrap();
     }
@@ -61869,11 +60411,7 @@ COMMIT;"),
                 Act::Obj(path.0, path.1, path.2, path.3, all[0]),
                 "全选后当前项是首行"
             );
-            assert_eq!(
-                a.obj_multi,
-                Some((path, all.clone())),
-                "全选 = 可见对象全进多选"
-            );
+            assert_eq!(a.obj_multi, Some((path, all.clone())), "全选 = 可见对象全进多选");
         });
 
         // 「复制」多选：名字按显示顺序一行一个。
@@ -62049,12 +60587,7 @@ COMMIT;"),
             window.hover(2usize, cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            for label in [
-                "显示导航窗格",
-                "隐藏连接组",
-                "仅显示活跃对象",
-                "在顶部显示筛选",
-            ] {
+            for label in ["显示导航窗格", "隐藏连接组", "仅显示活跃对象", "在顶部显示筛选"] {
                 assert!(
                     window.try_find_by_label(label).is_some(),
                     "导航窗格子菜单缺「{label}」"
@@ -62064,9 +60597,7 @@ COMMIT;"),
             window.render_frame(cx);
         })
         .unwrap();
-        app.read_with(cx, |a, _| {
-            assert_eq!(a.show_tree, !before, "子菜单第一行翻开关")
-        });
+        app.read_with(cx, |a, _| assert_eq!(a.show_tree, !before, "子菜单第一行翻开关"));
 
         // 信息窗格 ▸（顶层第 4 行）：开关 + 两条真页签（常规=信息页、代码段=DDL 页）
         // + 截图里 daro 没做的「标识符」「AI 对话」。代码段要真库的表对象才可选，
@@ -62275,8 +60806,7 @@ COMMIT;"),
                     "刚打开的查看菜单缺「{label}」"
                 );
             }
-            for absent in ["刷新", "查询编辑器", "结果", "网格视图", "表单视图", "显示"]
-            {
+            for absent in ["刷新", "查询编辑器", "结果", "网格视图", "表单视图", "显示"] {
                 assert!(
                     window.try_find_by_label(absent).is_none(),
                     "没有页签不该有「{absent}」"
@@ -62304,18 +60834,11 @@ COMMIT;"),
             window.render_frame(cx);
             app.update(cx, |a, cx| a.open_query_tab(None, window, cx));
             window.render_frame(cx);
-            assert_eq!(
-                app.read_with(cx, |a, _| a.opened.len()),
-                1,
-                "已开一个查询页"
-            );
+            assert_eq!(app.read_with(cx, |a, _| a.opened.len()), 1, "已开一个查询页");
             // 菜单条平时收在 ☰ 里，点开才铺开（「文件」菜单随 ☰ 一起弹出）
             window.click("title-menu", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("格式").is_some(),
-                "开着查询页有「格式」菜单"
-            );
+            assert!(window.try_find("格式").is_some(), "开着查询页有「格式」菜单");
             window.render_frame(cx);
             window.render_frame(cx);
             assert!(
@@ -62341,10 +60864,7 @@ COMMIT;"),
             window.render_frame(cx);
             window.click("title-menu", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("格式").is_none(),
-                "关掉最后一个页签收回「格式」"
-            );
+            assert!(window.try_find("格式").is_none(), "关掉最后一个页签收回「格式」");
             window.render_frame(cx);
             window.render_frame(cx);
             assert!(
@@ -62352,7 +60872,9 @@ COMMIT;"),
                 "回到刚打开：保存那组收回"
             );
             assert!(
-                window.try_find_by_label("导入连接...").is_some(),
+                window
+                    .try_find_by_label("导入连接...")
+                    .is_some(),
                 "回到刚打开：树级的「导入连接...」还在"
             );
         })
@@ -62414,9 +60936,7 @@ COMMIT;"),
             window.render_frame(cx);
         })
         .unwrap();
-        app.read_with(cx, |a, _| {
-            assert_eq!(a.run_pane, 1, "选「摘要」写进 run_pane")
-        });
+        app.read_with(cx, |a, _| assert_eq!(a.run_pane, 1, "选「摘要」写进 run_pane"));
 
         // 重新展开点「结果 1」（子菜单第 0 行）切页签
         cx.update_window(handle, |_, window, cx| {
@@ -62475,9 +60995,7 @@ COMMIT;"),
         })
         .unwrap();
         cx.run_until_parked();
-        let ed = app.update(cx, |a, _| {
-            a.opened[0].qstate.as_ref().unwrap().editor.clone()
-        });
+        let ed = app.update(cx, |a, _| a.opened[0].qstate.as_ref().unwrap().editor.clone());
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
@@ -62496,11 +61014,7 @@ COMMIT;"),
             window.render_frame(cx);
             let range = ed.read(cx).selected_range();
             assert_eq!(
-                (
-                    range.start,
-                    range.end,
-                    ed.read(cx).selected_text().to_string()
-                ),
+                (range.start, range.end, ed.read(cx).selected_text().to_string()),
                 (10, 16, "SELECT".to_string()),
                 "F3 跳到查找会话的下一处命中并选中"
             );
@@ -62512,11 +61026,7 @@ COMMIT;"),
             window.render_frame(cx);
             let range = ed.read(cx).selected_range();
             assert_eq!(
-                (
-                    range.start,
-                    range.end,
-                    ed.read(cx).selected_text().to_string()
-                ),
+                (range.start, range.end, ed.read(cx).selected_text().to_string()),
                 (0, 6, "SELECT".to_string()),
                 "再按一次 F3 回绕到第一条命中"
             );
@@ -62539,11 +61049,7 @@ COMMIT;"),
                 "提示是 Ctrl+E（Shift 版留给「运行当前语句」）"
             );
             let nxt = hint(&EditFindNext).expect("「查找下一个」有键位可提示");
-            assert_eq!(
-                (nxt.key(), nxt.modifiers().control),
-                ("f3", false),
-                "提示是 F3"
-            );
+            assert_eq!((nxt.key(), nxt.modifiers().control), ("f3", false), "提示是 F3");
         })
         .unwrap();
     }
@@ -62561,9 +61067,7 @@ COMMIT;"),
         })
         .unwrap();
         cx.update_window(handle, |_, window, cx| {
-            let ed = app.update(cx, |a, _| {
-                a.opened[0].qstate.as_ref().unwrap().editor.clone()
-            });
+            let ed = app.update(cx, |a, _| a.opened[0].qstate.as_ref().unwrap().editor.clone());
             ed.update(cx, |s, cx| {
                 s.set_value("SELECT foo FROM t; SELECT foo FROM u;", window, cx)
             });
@@ -62644,10 +61148,7 @@ COMMIT;"),
                 "菜单与触发器左对齐"
             );
             assert!(
-                (menu.origin.y - trig.origin.y - px(Q_TRIGGER_H))
-                    .as_f32()
-                    .abs()
-                    < 0.5,
+                (menu.origin.y - trig.origin.y - px(Q_TRIGGER_H)).as_f32().abs() < 0.5,
                 "菜单上沿贴住触发器下沿（参考界面口径）"
             );
             assert!(
@@ -62839,30 +61340,20 @@ COMMIT;"),
             assert_eq!(a.saved_queries[0].sql, "select 1;");
             assert_eq!(a.saved_queries[0].connection, "粘贴SQL用例");
             assert!(
-                a.pane_note
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("已保存"),
+                a.pane_note.as_deref().unwrap_or_default().contains("已保存"),
                 "状态栏给回执：{:?}",
                 a.pane_note
             );
             assert_eq!(a.sel.cat(), Some(4), "粘完落到目标的查询分类");
             assert_eq!(a.pane_objects(), &["日报"], "查询分类里能看到新查询");
-            assert!(
-                a.query_objects("别的连接", "main", "").is_empty(),
-                "按归属过滤"
-            );
+            assert!(a.query_objects("别的连接", "main", "").is_empty(), "按归属过滤");
         });
 
         // 同一份文件再贴一次：内容一致，不重复保存
         app.update(cx, |a, cx| a.import_sql_files(&[first.clone()], cx));
         app.update(cx, |a, _| {
-            assert_eq!(a.saved_queries.len(), 1, "同名同内容不重复");
-            assert!(
-                a.pane_note
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("未重复保存"),
+            assert_eq!(a.saved_queries.len(), 1, "同名同内容不重复");            assert!(
+                a.pane_note.as_deref().unwrap_or_default().contains("未重复保存"),
                 "{:?}",
                 a.pane_note
             );
@@ -62876,19 +61367,13 @@ COMMIT;"),
             assert_eq!(a.saved_queries[0].sql, "select 1;", "原查询不被覆盖");
             assert_eq!(a.saved_queries[1].name, "日报 (2)");
             assert_eq!(a.saved_queries[1].sql, "select 2;");
-            assert_eq!(
-                a.pane_objects(),
-                &["日报", "日报 (2)"],
-                "两条都列在查询分类"
-            );
+            assert_eq!(a.pane_objects(), &["日报", "日报 (2)"], "两条都列在查询分类");
         });
 
         // 分类菜单「粘贴」走显式落点（右键的那一栏连接 / 库 / 模式）
         let third = other.join("月报.sql");
         std::fs::write(&third, "select 3;").unwrap();
-        app.update(cx, |a, cx| {
-            a.import_sql_files_at(&[third], 0, 0, NO_SCHEMA, cx)
-        });
+        app.update(cx, |a, cx| a.import_sql_files_at(&[third], 0, 0, NO_SCHEMA, cx));
         app.update(cx, |a, _| {
             assert_eq!(a.saved_queries.len(), 3);
             assert_eq!(
@@ -62928,7 +61413,13 @@ COMMIT;"),
                     schema: schema.clone(),
                     sql: "select 1;".into(),
                 });
-                a.sel = Act::Obj(0, 0, if schema.is_empty() { NO_SCHEMA } else { 0 }, 4, 0);
+                a.sel = Act::Obj(
+                    0,
+                    0,
+                    if schema.is_empty() { NO_SCHEMA } else { 0 },
+                    4,
+                    0,
+                );
             });
             window.render_frame(cx);
             window.press("delete", cx);
@@ -62938,10 +61429,7 @@ COMMIT;"),
             assert!(a.saved_queries.is_empty(), "Delete 删掉选中的已保存查询");
             assert!(matches!(a.sel, Act::Cat(.., 4)), "删完选回查询分类");
             assert!(
-                a.pane_note
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("已删除"),
+                a.pane_note.as_deref().unwrap_or_default().contains("已删除"),
                 "状态栏给回执：{:?}",
                 a.pane_note
             );
@@ -63026,10 +61514,7 @@ COMMIT;"),
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("fav-menu/add").is_some(),
-                    "有「添加到收藏夹...」"
-                );
+                assert!(window.try_find("fav-menu/add").is_some(), "有「添加到收藏夹...」");
                 assert!(window.try_find("fav-menu/slot-0").is_some(), "1 号槽位");
                 assert!(window.try_find("fav-menu/slot-1").is_none(), "空槽位不占位");
                 app.update(cx, |a, cx| {
@@ -63141,7 +61626,11 @@ COMMIT;"),
                 .find(|i| i.name == "ix_member_score")
                 .expect("普通索引");
             assert_eq!(ix.fields[0].name, "score");
-            let fk = ds.fks.iter().find(|f| !design_fk_blank(f)).expect("外键");
+            let fk = ds
+                .fks
+                .iter()
+                .find(|f| !design_fk_blank(f))
+                .expect("外键");
             assert_eq!(fk.ref_table, "dept");
             assert_eq!(fk.on_delete, "CASCADE");
         });
@@ -63198,7 +61687,8 @@ COMMIT;"),
             let ds = a.opened[0].dstate.as_ref().expect("设计页签");
             assert!(!ds.loading, "反查已回填");
             assert_eq!(
-                ds.view_body, "SELECT id, name FROM menus WHERE id > 1",
+                ds.view_body,
+                "SELECT id, name FROM menus WHERE id > 1",
                 "视图正文（CREATE VIEW 头要剥掉）"
             );
             assert_eq!(ds.baseline_view_body, ds.view_body, "打开即无变更");
@@ -63261,15 +61751,11 @@ COMMIT;"),
             "CREATE INDEX design_meta_score_idx ON design_meta(score DESC)",
             "COMMENT ON TABLE design_meta IS '设计元数据'",
         ] {
-            tg.execute(stmt, 1)
-                .unwrap_or_else(|e| panic!("夹具建表失败：{e}\n{stmt}"));
+            tg.execute(stmt, 1).unwrap_or_else(|e| panic!("夹具建表失败：{e}\n{stmt}"));
         }
         let meta = read_design_meta(&tg, "design_meta").expect("反查 PG 表结构");
         assert_eq!(
-            meta.cols
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>(),
+            meta.cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             ["id", "name", "parent_id", "score", "tag", "note"]
         );
         let id = &meta.cols[0];
@@ -63278,11 +61764,7 @@ COMMIT;"),
         let name = &meta.cols[1];
         assert!(name.not_null);
         assert!(name.default.contains("'anon'"), "默认值：{}", name.default);
-        assert!(
-            meta.uniques.iter().any(|u| u.value == "tag"),
-            "{:?}",
-            meta.uniques
-        );
+        assert!(meta.uniques.iter().any(|u| u.value == "tag"), "{:?}", meta.uniques);
         let fk = meta.fks.first().expect("外键");
         assert_eq!(fk.columns, "parent_id");
         assert_eq!(fk.ref_table, "design_parent");
@@ -63330,29 +61812,15 @@ COMMIT;"),
         }
         let meta = read_design_meta(&tg, "view_menu").expect("反查 PG 视图");
         let body = meta.definition.to_uppercase();
-        assert!(
-            body.contains("SELECT") && body.contains("VIEW_BASE"),
-            "正文：{}",
-            meta.definition
-        );
-        assert!(
-            !body.contains("CREATE VIEW"),
-            "只要 AS 之后的正文，不带头部：{}",
-            meta.definition
-        );
+        assert!(body.contains("SELECT") && body.contains("VIEW_BASE"), "正文：{}", meta.definition);
+        assert!(!body.contains("CREATE VIEW"), "只要 AS 之后的正文，不带头部：{}", meta.definition);
         assert!(!meta.definition.ends_with('\n'), "结尾换行要 trim");
         assert_eq!(
-            meta.cols
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>(),
+            meta.cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             ["id", "name"],
             "字段来自视图本身"
         );
-        assert_eq!(
-            meta.options.comment, "菜单视图",
-            "视图注释读自 obj_description"
-        );
+        assert_eq!(meta.options.comment, "菜单视图", "视图注释读自 obj_description");
         assert!(!meta.options.owner.is_empty(), "视图属主读自 pg_class");
         crate::pg_driver::close(&crate::pg_driver::key("pg-viewdef", TEST_DB));
     }
@@ -63408,8 +61876,7 @@ COMMIT;"),
         let own = read_table_dependencies(&tg, "public", "dep_child", true)
             .expect("读 dep_child 的被使用");
         assert!(
-            own.iter()
-                .any(|o| o.kind == "INDEX" && o.name == "dep_child_tag_idx"),
+            own.iter().any(|o| o.kind == "INDEX" && o.name == "dep_child_tag_idx"),
             "{own:#?}"
         );
         let seq = own
@@ -63421,13 +61888,11 @@ COMMIT;"),
         let uses = read_table_dependencies(&tg, "public", "dep_child", false)
             .expect("读 dep_child 的使用");
         assert!(
-            uses.iter()
-                .any(|o| o.kind == "TABLE" && o.name == "dep_parent"),
+            uses.iter().any(|o| o.kind == "TABLE" && o.name == "dep_parent"),
             "{uses:#?}"
         );
         assert!(
-            uses.iter()
-                .any(|o| o.kind == "TYPE" && o.name == "dep_mood"),
+            uses.iter().any(|o| o.kind == "TYPE" && o.name == "dep_mood"),
             "{uses:#?}"
         );
         // 参考界面「使用」页里每张表都有一条到所在模式的 NORMAL 依赖
@@ -63530,10 +61995,7 @@ mod tree_menu_tests {
             });
             window.click(format!("group-{gix}~"), cx);
             app.read_with(cx, |a, _| {
-                assert!(
-                    a.collapsed_groups.contains("单双击组"),
-                    "收起的组单击不展开"
-                );
+                assert!(a.collapsed_groups.contains("单双击组"), "收起的组单击不展开");
             });
             window.click(format!("group-{gix}~"), cx);
             app.read_with(cx, |a, _| {
@@ -63541,10 +62003,7 @@ mod tree_menu_tests {
             });
             window.click(format!("group-{gix}~"), cx);
             app.read_with(cx, |a, _| {
-                assert!(
-                    !a.collapsed_groups.contains("单双击组"),
-                    "展开的组单击不收起"
-                );
+                assert!(!a.collapsed_groups.contains("单双击组"), "展开的组单击不收起");
             });
         })
         .unwrap();
@@ -63700,11 +62159,7 @@ mod tree_menu_tests {
         settle(cx, handle);
         app.read_with(cx, |a, _| {
             assert!(!a.conns[0].connected);
-            assert!(
-                a.loading.is_empty(),
-                "收尾后不该残留载入中：{:?}",
-                a.loading
-            );
+            assert!(a.loading.is_empty(), "收尾后不该残留载入中：{:?}", a.loading);
         });
 
         let _ = std::fs::remove_file(&path);
@@ -63715,8 +62170,7 @@ mod tree_menu_tests {
     #[gpui_kit::test]
     fn right_click_on_offline_instance_does_not_start_loading(cx: &mut TestAppContext) {
         isolate_store("rightclickload");
-        let (mut conn, path) =
-            sqlite_fixture("rightclickload-seed", &["CREATE TABLE t(a INTEGER)"]);
+        let (mut conn, path) = sqlite_fixture("rightclickload-seed", &["CREATE TABLE t(a INTEGER)"]);
         let name = "右键载入测试";
         conn.name = name.to_string();
         let (handle, app) = open_app(cx);
@@ -63732,20 +62186,12 @@ mod tree_menu_tests {
         .unwrap();
         app.read_with(cx, |a, _| {
             assert!(matches!(a.sel, Act::Conn(0)), "右键应先选中这条实例");
-            assert!(
-                a.loading.is_empty(),
-                "右键不该把未连接的实例排成载入中：{:?}",
-                a.loading
-            );
+            assert!(a.loading.is_empty(), "右键不该把未连接的实例排成载入中：{:?}", a.loading);
         });
         settle(cx, handle);
         app.read_with(cx, |a, _| {
             assert!(!a.conns[0].connected, "光是右键选中不该真的建连");
-            assert!(
-                a.loading.is_empty(),
-                "收尾后不该残留载入中：{:?}",
-                a.loading
-            );
+            assert!(a.loading.is_empty(), "收尾后不该残留载入中：{:?}", a.loading);
         });
         let _ = std::fs::remove_file(&path);
     }
@@ -63800,9 +62246,7 @@ mod tree_menu_tests {
         app.update(cx, |a, _| {
             a.visited_dbs.insert(key);
         });
-        app.read_with(cx, |a, _| {
-            assert_eq!(a.sel_child_count(), (Some(2), "模式"))
-        });
+        app.read_with(cx, |a, _| assert_eq!(a.sel_child_count(), (Some(2), "模式")));
     }
 
     /// 库行图标只在「这一行的子树正在渲染、且模式清单还在飞」时转圈。
@@ -63875,8 +62319,7 @@ mod tree_menu_tests {
         let _ = std::fs::remove_file(&db);
         let path = db.to_string_lossy().to_string();
         crate::sqlite_driver::open("refresh-seed", &path).unwrap();
-        crate::sqlite_driver::execute_stmt("refresh-seed", "CREATE TABLE one(a INTEGER)", 1)
-            .unwrap();
+        crate::sqlite_driver::execute_stmt("refresh-seed", "CREATE TABLE one(a INTEGER)", 1).unwrap();
         crate::sqlite_driver::close("refresh-seed");
 
         let (handle, app) = open_app(cx);
@@ -63924,11 +62367,7 @@ mod tree_menu_tests {
         crate::sqlite_driver::close("refresh-seed2");
         app.update(cx, |a, _| {
             let conn = &a.conns[0];
-            assert_eq!(
-                catalog::objects(conn, "main", "", 0),
-                &["one"],
-                "未刷新仍走缓存"
-            );
+            assert_eq!(catalog::objects(conn, "main", "", 0), &["one"], "未刷新仍走缓存");
         });
         app.update(cx, |a, cx| a.refresh_catalog(cx));
         settle(cx, handle);
@@ -63986,15 +62425,8 @@ mod tree_menu_tests {
         });
         settle(cx, handle);
         app.update(cx, |app, _| {
-            assert_eq!(
-                catalog::objects(&app.conns[0], "main", "", 0),
-                &["next", "one"]
-            );
-            assert_eq!(
-                catalog::objects(&app.conns[1], "main", "", 0),
-                &["two"],
-                "不刷 B"
-            );
+            assert_eq!(catalog::objects(&app.conns[0], "main", "", 0), &["next", "one"]);
+            assert_eq!(catalog::objects(&app.conns[1], "main", "", 0), &["two"], "不刷 B");
         });
         crate::sqlite_driver::close(&a.name);
         crate::sqlite_driver::close(&b.name);
@@ -64091,13 +62523,7 @@ mod tree_menu_tests {
         let act = app.update(cx, |a, _| {
             let objs = catalog::objects(&a.conns[0], "main", "", 0);
             assert_eq!(objs, &["gone", "keep"], "夹具里两张表都进目录");
-            Act::Obj(
-                0,
-                0,
-                NO_SCHEMA,
-                0,
-                objs.iter().position(|t| *t == "gone").unwrap(),
-            )
+            Act::Obj(0, 0, NO_SCHEMA, 0, objs.iter().position(|t| *t == "gone").unwrap())
         });
 
         // 「删除表」：确认后的任务排队 → 帧尾投后台 → 回执让目录重查
@@ -64105,10 +62531,7 @@ mod tree_menu_tests {
             let job = a
                 .table_op_job(act, table_ops::TableOp::Drop, "")
                 .expect("真 SQLite 连接要能解析出删除任务");
-            assert_eq!(
-                job.stmt, r#"DROP TABLE "main"."gone""#,
-                "语句按 SQLite 方言拼"
-            );
+            assert_eq!(job.stmt, r#"DROP TABLE "main"."gone""#, "语句按 SQLite 方言拼");
             a.queue_table_op(job);
         });
         settle(cx, handle);
@@ -64194,12 +62617,7 @@ mod tree_menu_tests {
         app.update(cx, |a, _| {
             let clip = a.table_clip.as_ref().expect("复制的表要留在对象级剪贴板");
             assert_eq!(clip.tables, vec!["member".to_string()]);
-            assert!(
-                a.pane_note
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("已复制")
-            );
+            assert!(a.pane_note.as_deref().unwrap_or_default().contains("已复制"));
         });
 
         // Ctrl+V：弹「粘贴表」确认框
@@ -64423,19 +62841,16 @@ mod tree_menu_tests {
                 "真 SQLite 连接的表操作项可点"
             );
             assert!(
-                a.table_op_job(one, table_ops::TableOp::Rename, "  ")
-                    .is_none(),
+                a.table_op_job(one, table_ops::TableOp::Rename, "  ").is_none(),
                 "空表名不改名"
             );
             assert!(
-                a.table_op_job(one, table_ops::TableOp::Rename, "one")
-                    .is_none(),
+                a.table_op_job(one, table_ops::TableOp::Rename, "one").is_none(),
                 "同名不改名"
             );
-            assert!(
-                a.table_op_job(one, table_ops::TableOp::Rename, "two")
-                    .is_some()
-            );
+            assert!(a
+                .table_op_job(one, table_ops::TableOp::Rename, "two")
+                .is_some());
         });
         crate::sqlite_driver::close("表菜单置灰");
         let _ = std::fs::remove_file(&path);
@@ -64511,13 +62926,11 @@ mod tree_menu_tests {
                 "视图菜单的重命名要置灰"
             );
             assert!(
-                a.table_op_job(view, table_ops::TableOp::Clear, "")
-                    .is_none(),
+                a.table_op_job(view, table_ops::TableOp::Clear, "").is_none(),
                 "视图给不出清空任务"
             );
             assert!(
-                a.table_op_job(view, table_ops::TableOp::Rename, "vw2")
-                    .is_none(),
+                a.table_op_job(view, table_ops::TableOp::Rename, "vw2").is_none(),
                 "视图给不出改名任务（SQLite 明确拒绝改动视图）"
             );
             let job = a
@@ -64780,9 +63193,7 @@ mod ui_flows {
             .unwrap();
             cx.run_until_parked();
             let retry = cx
-                .update_window(update, |_, window, _| {
-                    window.try_find("update-retry").is_some()
-                })
+                .update_window(update, |_, window, _| window.try_find("update-retry").is_some())
                 .unwrap();
             if retry {
                 break;
@@ -64791,10 +63202,7 @@ mod ui_flows {
         }
         cx.update_window(update, |_, window, cx| {
             window.render_frame(cx);
-            assert!(
-                window.try_find("update-retry").is_some(),
-                "下载失败要给出重试入口"
-            );
+            assert!(window.try_find("update-retry").is_some(), "下载失败要给出重试入口");
         })
         .unwrap();
     }
@@ -64971,10 +63379,8 @@ mod ui_flows {
             let total = 10 * 1024 * 1024usize;
             if stream
                 .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
-                    )
-                    .as_bytes(),
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
                 )
                 .is_err()
             {
@@ -65088,10 +63494,7 @@ mod ui_flows {
             .unwrap();
             settle(cx, handle);
             cx.update_window(handle, |_, window, _| {
-                assert!(
-                    window.try_find(("obj", 0usize)).is_some(),
-                    "库里的对象已列出"
-                );
+                assert!(window.try_find(("obj", 0usize)).is_some(), "库里的对象已列出");
             })
             .unwrap();
 
@@ -65304,9 +63707,7 @@ mod ui_flows {
                 assert!(window.try_find("cellviewer/header").is_some(), "带页签条");
                 for ix in 0..cell_value::VIEW_TABS.len() {
                     assert!(
-                        window
-                            .try_find(rid(&format!("cellviewer/tab/{ix}")))
-                            .is_some(),
+                        window.try_find(rid(&format!("cellviewer/tab/{ix}"))).is_some(),
                         "缺页签 {ix}"
                     );
                 }
@@ -65336,10 +63737,7 @@ mod ui_flows {
             cx.update_window(handle, |_, window, cx| {
                 window.click("cellviewer/tab/3", cx);
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("cellviewer/download").is_some(),
-                    "PNG 可另存"
-                );
+                assert!(window.try_find("cellviewer/download").is_some(), "PNG 可另存");
             })
             .unwrap();
 
@@ -65347,19 +63745,11 @@ mod ui_flows {
             cx.update_window(handle, |_, window, cx| {
                 window.click("cellviewer/collapse", cx);
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("cellviewer/header").is_some(),
-                    "折叠后页签条保留"
-                );
-                assert!(
-                    window.try_find("cellviewer/body").is_none(),
-                    "折叠后正文收起"
-                );
+                assert!(window.try_find("cellviewer/header").is_some(), "折叠后页签条保留");
+                assert!(window.try_find("cellviewer/body").is_none(), "折叠后正文收起");
             })
             .unwrap();
-            app.update(cx, |a, _| {
-                assert!(a.cell_viewer.collapsed, "折叠状态已记下")
-            });
+            app.update(cx, |a, _| assert!(a.cell_viewer.collapsed, "折叠状态已记下"));
             cx.update_window(handle, |_, window, cx| {
                 window.click("cellviewer/collapse", cx);
                 app.update(cx, |a, _| {
@@ -65411,17 +63801,11 @@ mod ui_flows {
         // 默认收起；点齿轮才出现设置条
         cx.update_window(handle, |_, window, cx| {
             assert!(window.try_find("nav/opts").is_some(), "导航条带齿轮");
-            assert!(
-                window.try_find("nav/limitbox").is_none(),
-                "默认不展开设置条"
-            );
+            assert!(window.try_find("nav/limitbox").is_none(), "默认不展开设置条");
             window.click("nav/opts", cx);
             app.update(cx, |a, _| assert!(a.opened[0].limit_open, "齿轮点击已展开"));
             window.render_frame(cx);
-            assert!(
-                window.try_find("nav/limitbox").is_some(),
-                "点齿轮展开设置条"
-            );
+            assert!(window.try_find("nav/limitbox").is_some(), "点齿轮展开设置条");
         })
         .unwrap();
 
@@ -65438,10 +63822,7 @@ mod ui_flows {
             });
             window.click("nav/opts", cx);
             app.update(cx, |a, _| {
-                assert!(
-                    a.opened[0].limit_input.is_none(),
-                    "收起时已提交在编辑的数字"
-                );
+                assert!(a.opened[0].limit_input.is_none(), "收起时已提交在编辑的数字");
                 assert_eq!(a.opened[0].limit_size, 33);
                 assert_eq!(a.opened[0].local_page_size(), 33);
                 assert!(!a.opened[0].limit_open, "齿轮再点收起");
@@ -65461,10 +63842,7 @@ mod ui_flows {
             });
             window.click("nav/opts", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("nav/limitbox").is_none(),
-                "再点齿轮收起设置条"
-            );
+            assert!(window.try_find("nav/limitbox").is_none(), "再点齿轮收起设置条");
         })
         .unwrap();
     }
@@ -65633,11 +64011,7 @@ mod ui_flows {
             .unwrap();
             app.update(cx, |a, _| {
                 let o = &a.opened[0].qstate.as_ref().unwrap().outcomes[0];
-                assert_eq!(
-                    o.sel.map(|s| s.rect()),
-                    Some((0, 0, 0, 1)),
-                    "单击行首槽整行"
-                );
+                assert_eq!(o.sel.map(|s| s.rect()), Some((0, 0, 0, 1)), "单击行首槽整行");
             });
             cx.update_window(handle, |_, window, cx| {
                 window.drag_to("qrow/0/0", "qrow/0/1", cx);
@@ -65645,11 +64019,7 @@ mod ui_flows {
             .unwrap();
             app.update(cx, |a, _| {
                 let o = &a.opened[0].qstate.as_ref().unwrap().outcomes[0];
-                assert_eq!(
-                    o.sel.map(|s| s.rect()),
-                    Some((0, 0, 1, 1)),
-                    "拖行首槽扩整行"
-                );
+                assert_eq!(o.sel.map(|s| s.rect()), Some((0, 0, 1, 1)), "拖行首槽扩整行");
                 assert_eq!(o.cell.0, 1);
             });
         });
@@ -65691,9 +64061,7 @@ mod ui_flows {
         settle(cx, handle);
 
         cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
             window.render_frame(cx);
             app.update(cx, |a, _| {
                 assert!(a.opened[0].load.is_some(), "取数挂在后台");
@@ -65712,10 +64080,7 @@ mod ui_flows {
                 mid_x > px(720.) && mid_x < px(900.),
                 "卡片水平居中：{mid_x:?}"
             );
-            assert!(
-                mid_y > px(350.) && mid_y < px(650.),
-                "卡片垂直居中：{mid_y:?}"
-            );
+            assert!(mid_y > px(350.) && mid_y < px(650.), "卡片垂直居中：{mid_y:?}");
         })
         .unwrap();
         settle(cx, handle);
@@ -65749,11 +64114,7 @@ mod ui_flows {
             window.click("th/0", cx);
             window.render_frame(cx);
             app.update(cx, |a, _| {
-                assert_eq!(
-                    a.opened[0].sort,
-                    Some((0, true)),
-                    "取数中点表头不该穿透排序"
-                );
+                assert_eq!(a.opened[0].sort, Some((0, true)), "取数中点表头不该穿透排序");
             });
         })
         .unwrap();
@@ -65781,8 +64142,7 @@ mod ui_flows {
         let fetched = AtomicUsize::new(0);
         let cancel = AtomicBool::new(false);
         // 不勾「限制记录」时一页 = 整表：2500 行分 3 块取完
-        let page =
-            load_page_chunked(&tg, "big", None, &orders, 0, 2500, &fetched, &cancel).unwrap();
+        let page = load_page_chunked(&tg, "big", None, &orders, 0, 2500, &fetched, &cancel).unwrap();
 
         assert_eq!(page.rows.len(), 2500);
         assert_eq!(
@@ -65954,10 +64314,7 @@ mod ui_flows {
             // 行首槽：整行选中，当前格留在原列
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("emptyrowgutter").is_some(),
-                    "占位行有行首槽"
-                );
+                assert!(window.try_find("emptyrowgutter").is_some(), "占位行有行首槽");
                 window.click("emptycell/1", cx);
                 window.click("emptyrowgutter", cx);
             })
@@ -66111,9 +64468,7 @@ mod ui_flows {
                 window.render_frame(cx);
             })
             .unwrap();
-            app.read_with(cx, |a, _| {
-                assert_eq!(a.open_menu, Some(0), "☰ 铺开时弹出文件菜单")
-            });
+            app.read_with(cx, |a, _| assert_eq!(a.open_menu, Some(0), "☰ 铺开时弹出文件菜单"));
             cx.update_window(handle, |_, window, cx| {
                 // 菜单实体推到下一帧才建出来
                 window.render_frame(cx);
@@ -66151,10 +64506,7 @@ mod ui_flows {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("title-menu").is_some(), "收起态标题栏有 ☰");
-            assert!(
-                window.try_find("文件").is_none(),
-                "收起态不渲染「文件」菜单"
-            );
+            assert!(window.try_find("文件").is_none(), "收起态不渲染「文件」菜单");
             assert!(window.try_find("title-crumb").is_some(), "收起态面包屑在");
         })
         .unwrap();
@@ -66177,10 +64529,7 @@ mod ui_flows {
         cx.update_window(handle, |_, window, cx| {
             window.click("side-center", cx);
             window.render_frame(cx);
-            assert!(
-                window.try_find("文件").is_none(),
-                "收回后「文件」菜单不渲染"
-            );
+            assert!(window.try_find("文件").is_none(), "收回后「文件」菜单不渲染");
             assert!(window.try_find("title-menu").is_some(), "收回后 ☰ 回来");
             assert!(window.try_find("title-crumb").is_some(), "收回后面包屑回来");
         })
@@ -66204,10 +64553,7 @@ mod ui_flows {
             });
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("文件").is_some(),
-                    "常显时菜单名一直铺在标题栏"
-                );
+                assert!(window.try_find("文件").is_some(), "常显时菜单名一直铺在标题栏");
                 assert!(window.try_find("title-menu").is_none(), "常显时没有 ☰");
                 assert!(window.try_find("title-crumb").is_none(), "常显时面包屑让位");
                 window.click("文件", cx);
@@ -66243,18 +64589,10 @@ mod ui_flows {
                 window.click("title-menu", cx);
                 window.render_frame(cx);
                 assert!(window.try_find("menu/表").is_none(), "对象页没有「表」菜单");
-                app.update(cx, |a, cx| {
-                    a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-                });
+                app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("menu/表").is_some(),
-                    "表数据页出现「表」菜单"
-                );
-                assert!(
-                    window.try_find("格式").is_none(),
-                    "表数据页没有「格式」菜单"
-                );
+                assert!(window.try_find("menu/表").is_some(), "表数据页出现「表」菜单");
+                assert!(window.try_find("格式").is_none(), "表数据页没有「格式」菜单");
                 window.click("menu/表", cx);
             })
             .unwrap();
@@ -66263,18 +64601,9 @@ mod ui_flows {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("table-menu/design").is_some(),
-                    "有「设计表...」"
-                );
-                assert!(
-                    window.try_find("table-menu/query").is_some(),
-                    "有「查询表...」"
-                );
-                assert!(
-                    window.try_find("table-menu/refresh").is_some(),
-                    "有「刷新」"
-                );
+                assert!(window.try_find("table-menu/design").is_some(), "有「设计表...」");
+                assert!(window.try_find("table-menu/query").is_some(), "有「查询表...」");
+                assert!(window.try_find("table-menu/refresh").is_some(), "有「刷新」");
                 window.click("table-menu/query", cx);
             })
             .unwrap();
@@ -66289,10 +64618,7 @@ mod ui_flows {
                     cx.notify();
                 });
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("menu/表").is_none(),
-                    "查询页签收起「表」菜单"
-                );
+                assert!(window.try_find("menu/表").is_none(), "查询页签收起「表」菜单");
             })
             .unwrap();
             app.update(cx, |a, cx| {
@@ -66340,10 +64666,7 @@ mod ui_flows {
                     cx.notify();
                 });
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("menu/表").is_none(),
-                    "设计页签收起「表」菜单"
-                );
+                assert!(window.try_find("menu/表").is_none(), "设计页签收起「表」菜单");
             })
             .unwrap();
         });
@@ -66362,20 +64685,11 @@ mod ui_flows {
                 // 菜单条平时收在 ☰ 里，先铺开再验「查询」菜单的有无
                 window.click("title-menu", cx);
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("menu/查询").is_none(),
-                    "对象页没有「查询」菜单"
-                );
+                assert!(window.try_find("menu/查询").is_none(), "对象页没有「查询」菜单");
                 app.update(cx, |a, cx| a.open_query_tab(None, window, cx));
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("menu/查询").is_some(),
-                    "查询页出现「查询」菜单"
-                );
-                assert!(
-                    window.try_find("menu/表").is_none(),
-                    "查询页不出现「表」菜单"
-                );
+                assert!(window.try_find("menu/查询").is_some(), "查询页出现「查询」菜单");
+                assert!(window.try_find("menu/表").is_none(), "查询页不出现「表」菜单");
                 // 铺开时背板盖住正文、会吞掉正文里的点击：先点背板收起，
                 // 再点编辑器输入，最后重新铺开点「查询」菜单。
                 window.click("menu-backdrop", cx);
@@ -66427,7 +64741,11 @@ mod ui_flows {
             .unwrap();
             app.update(cx, |a, _| {
                 assert!(
-                    a.opened[0].qstate.as_ref().unwrap().continue_on_error,
+                    a.opened[0]
+                        .qstate
+                        .as_ref()
+                        .unwrap()
+                        .continue_on_error,
                     "菜单勾选写回页签"
                 );
             });
@@ -66441,10 +64759,7 @@ mod ui_flows {
             });
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("menu/查询").is_none(),
-                    "表页收起「查询」菜单"
-                );
+                assert!(window.try_find("menu/查询").is_none(), "表页收起「查询」菜单");
                 assert!(window.try_find("menu/表").is_some(), "表页出现「表」菜单");
             })
             .unwrap();
@@ -66520,8 +64835,8 @@ mod ui_flows {
             let mut prev = first;
             for ix in 1..30 {
                 let cur = bounds_of(ix).unwrap_or_else(|| panic!("条目 {ix} 应已渲染"));
-                let same_col =
-                    (cur.origin.x - prev.origin.x).abs() <= px(1.) && cur.origin.y > prev.origin.y;
+                let same_col = (cur.origin.x - prev.origin.x).abs() <= px(1.)
+                    && cur.origin.y > prev.origin.y;
                 let new_col = cur.origin.x >= prev.origin.x + px(200.)
                     && (cur.origin.y - first.origin.y).abs() <= px(1.);
                 assert!(
@@ -66624,11 +64939,7 @@ mod ui_flows {
             settle(cx, handle);
             app.update(cx, |a, _| {
                 let t = a.active_data_tab().unwrap();
-                assert_eq!(
-                    t.filter.model.items.len(),
-                    3,
-                    "模型里应有三条：准则/准则/组"
-                );
+                assert_eq!(t.filter.model.items.len(), 3, "模型里应有三条：准则/准则/组");
             });
             cx.update_window(handle, |_, window, _| {
                 assert!(window.try_find("fp/gopen/2").is_some(), "组的 ( 行在");
@@ -66734,13 +65045,7 @@ mod ui_flows {
             .unwrap();
             settle(cx, handle);
             cx.update_window(handle, |_, window, cx| {
-                let editor = app
-                    .read(cx)
-                    .active_data_tab()
-                    .unwrap()
-                    .filter
-                    .text_editor
-                    .clone();
+                let editor = app.read(cx).active_data_tab().unwrap().filter.text_editor.clone();
                 let editor = editor.expect("文本模式编辑器已建");
                 editor.update(cx, |state, cx| state.focus(window, cx));
                 window.render_frame(cx);
@@ -66807,7 +65112,10 @@ mod ui_flows {
         .unwrap();
         app.update(cx, |a, cx| {
             let q = a.opened[0].qstate.as_ref().unwrap();
-            assert!(q.editor.read(cx).value().is_empty(), "单击不应插入模板");
+            assert!(
+                q.editor.read(cx).value().is_empty(),
+                "单击不应插入模板"
+            );
         });
 
         // 双击插入 CASE 模板：占位花括号剥掉，参数名下划线标绿并选中第一个
@@ -66820,17 +65128,10 @@ mod ui_flows {
             let q = a.opened[0].qstate.as_ref().unwrap();
             let ed = q.editor.read(cx);
             let v = ed.value().to_string();
-            assert!(
-                v.starts_with("CASE case_value\n"),
-                "双击插入 CASE 模板：{v:?}"
-            );
+            assert!(v.starts_with("CASE case_value\n"), "双击插入 CASE 模板：{v:?}");
             assert!(v.contains("END CASE;"), "模板完整插入：{v:?}");
             assert!(!v.contains("{{"), "参数花括号不落进正文：{v:?}");
-            assert_eq!(
-                ed.selected_text().to_string(),
-                "case_value",
-                "选中第一个参数"
-            );
+            assert_eq!(ed.selected_text().to_string(), "case_value", "选中第一个参数");
             assert_eq!(ed.cursor(), 15, "光标停在第一个参数末尾");
             assert_eq!(
                 q.ph_decos.as_ref().map(|c| ph_ranges(c, cx).len()),
@@ -66849,11 +65150,7 @@ mod ui_flows {
         app.update(cx, |a, cx| {
             let q = a.opened[0].qstate.as_ref().unwrap();
             let ed = q.editor.read(cx);
-            assert_eq!(
-                ed.selected_text().to_string(),
-                "when_value",
-                "Tab 跳到第二个参数"
-            );
+            assert_eq!(ed.selected_text().to_string(), "when_value", "Tab 跳到第二个参数");
             assert_eq!(
                 q.ph_decos.as_ref().map(|c| ph_ranges(c, cx).len()),
                 Some(3),
@@ -66905,7 +65202,10 @@ mod ui_flows {
         app.update(cx, |a, _| assert_eq!(a.snip_tag, 4));
         cx.update_window(handle, |_, window, _| {
             assert!(window.try_find("snip/row/5").is_some(), "INSERT 在");
-            assert!(window.try_find("snip/row/0").is_none(), "CASE 被标签过滤掉");
+            assert!(
+                window.try_find("snip/row/0").is_none(),
+                "CASE 被标签过滤掉"
+            );
         })
         .unwrap();
 
@@ -66931,15 +65231,11 @@ mod ui_flows {
             window.render_frame(cx);
         })
         .unwrap();
-        app.update(cx, |a, _| {
-            assert!(a.snippet_visible(), "查询页签里显示代码段库")
-        });
+        app.update(cx, |a, _| assert!(a.snippet_visible(), "查询页签里显示代码段库"));
 
         // 打开一个表页签：右栏不再给代码段库
         cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |a, cx| {
-                a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx)
-            });
+            app.update(cx, |a, cx| a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx));
             window.render_frame(cx);
             app.update(cx, |a, _| {
                 assert!(a.active_query_id().is_none(), "当前激活的是表页签");
@@ -66964,7 +65260,9 @@ mod ui_flows {
         })
         .unwrap();
     }
+
 }
+
 
 #[cfg(test)]
 mod grid_virtualization_tests {
@@ -67000,7 +65298,8 @@ mod grid_virtualization_tests {
         assert_eq!(right, 200. * 9.);
 
         // 滚到最右：左侧占位 + 末列进窗口
-        let (first, last, left, right) = visible_col_window(16. * 200. - 900., 900., 9., &wide);
+        let (first, last, left, right) =
+            visible_col_window(16. * 200. - 900., 900., 9., &wide);
         assert!(first > 0, "滚走后左侧列不再建");
         assert_eq!(last, 16);
         assert!(left > 0.);
@@ -67046,10 +65345,7 @@ mod grid_virtualization_tests {
 
         // 滚到第 10 列：窗口跟着横向滚动移动，左右留缓冲。
         let (first, last, _, _) = grid_row_window(10. * GRID_COL_PITCH, 400., 600., 1000);
-        assert!(
-            first <= 10 && last > 12,
-            "窗口跟着滚动移动: {first}..{last}"
-        );
+        assert!(first <= 10 && last > 12, "窗口跟着滚动移动: {first}..{last}");
         assert!(last <= 72);
 
         let (first, last, _, cols_total) = grid_row_window(99999., 400., 600., 0);
@@ -67073,7 +65369,8 @@ mod grid_virtualization_tests {
         let (row, _) = wheel_active_row(0, 1000, -1, 0., head, rh, view_h, WHEEL_EDGE);
         assert_eq!(row, 0, "首行不越界");
         // 偏移 440px → 首个可见行 18；从 18 往上就出视口，视图要带回来。
-        let (row, off2) = wheel_active_row(18, 1000, -1, 20. * rh, head, rh, view_h, WHEEL_EDGE);
+        let (row, off2) =
+            wheel_active_row(18, 1000, -1, 20. * rh, head, rh, view_h, WHEEL_EDGE);
         assert_eq!(row, 17);
         assert_eq!(off2, head + 17. * rh, "贴上边缘把视图带回来: {off2}");
 
@@ -67097,7 +65394,11 @@ mod grid_virtualization_tests {
                 a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx);
                 let n = a.opened[0].cols.len();
                 let rows: Vec<db_types::Row> = (0..REMOTE_PAGE_SIZE)
-                    .map(|r| std::sync::Arc::new((0..n).map(|c| format!("r{r}c{c}")).collect()))
+                    .map(|r| {
+                        std::sync::Arc::new(
+                            (0..n).map(|c| format!("r{r}c{c}")).collect(),
+                        )
+                    })
                     .collect();
                 let t = &mut a.opened[0];
                 t.page = Some(RemotePage {
@@ -67128,10 +65429,7 @@ mod grid_virtualization_tests {
                 window.try_find(rid(&format!("cell/{mid}/0"))).is_some(),
                 "滚到第 {mid} 行后视口行要换进来"
             );
-            assert!(
-                window.try_find("cell/0/0").is_none(),
-                "滚走的首行不再建元素"
-            );
+            assert!(window.try_find("cell/0/0").is_none(), "滚走的首行不再建元素");
             assert!(window.try_find("cell/999/0").is_none(), "远处行仍不建");
         })
         .unwrap();
@@ -67149,7 +65447,11 @@ mod grid_virtualization_tests {
                 a.open_object(Act::Obj(0, 0, NO_SCHEMA, 0, 0), cx);
                 let n = a.opened[0].cols.len();
                 let rows: Vec<db_types::Row> = (0..100)
-                    .map(|r| std::sync::Arc::new((0..n).map(|c| format!("r{r}c{c}")).collect()))
+                    .map(|r| {
+                        std::sync::Arc::new(
+                            (0..n).map(|c| format!("r{r}c{c}")).collect(),
+                        )
+                    })
                     .collect();
                 a.opened[0].data = rows.clone();
                 a.opened[0].baseline = rows;
@@ -67384,11 +65686,7 @@ mod grid_virtualization_tests {
                 app.update(cx, |a, _| a.col_resize.is_none()),
                 "表头外松手同样结束拖宽"
             );
-            assert_eq!(
-                app.update(cx, |a, _| col_w_at(a)),
-                w3,
-                "落到表体不该再改列宽"
-            );
+            assert_eq!(app.update(cx, |a, _| col_w_at(a)), w3, "落到表体不该再改列宽");
         })
         .unwrap();
     }
@@ -67400,9 +65698,9 @@ mod grid_virtualization_tests {
 mod idle_category_tests {
     use super::*;
     use crate::ui_test_support::{isolate_store, open_app};
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestQueryExt as _;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::TestAppContext;
 
     // `use super::*` 会带进 gpui 的同名 test 宏，显式引回标准宏。
     use core::prelude::v1::test;
@@ -67489,8 +65787,8 @@ mod idle_category_tests {
 mod category_visibility_tests {
     use super::*;
     use crate::ui_test_support::{isolate_store, open_app, settle, sqlite_fixture};
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::TestAppContext;
 
     // `use super::*` 会带进 gpui 的同名 test 宏，显式引回标准宏。
     use core::prelude::v1::test;
@@ -67570,20 +65868,18 @@ mod category_visibility_tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             app.update(cx, |a, _| {
-                a.conns = vec![
-                    Connection::new(
-                        "演示 PG",
-                        DbKind::PostgreSql,
-                        "127.0.0.1",
-                        5432,
-                        "daro_dev",
-                        "postgres",
-                        "",
-                        "",
-                        true,
-                    )
-                    .as_demo(),
-                ];
+                a.conns = vec![Connection::new(
+                    "演示 PG",
+                    DbKind::PostgreSql,
+                    "127.0.0.1",
+                    5432,
+                    "daro_dev",
+                    "postgres",
+                    "",
+                    "",
+                    true,
+                )
+                .as_demo()];
                 a.groups.clear();
                 a.sel = Act::Conn(0);
                 let db = node_key("演示 PG", "daro_dev");
@@ -67595,19 +65891,16 @@ mod category_visibility_tests {
             window.render_frame(cx);
             for cix in 0..CATEGORIES.len() {
                 assert!(
-                    window.try_find(rid(&format!("cat/0/0/0/{cix}"))).is_some(),
+                    window
+                        .try_find(rid(&format!("cat/0/0/0/{cix}")))
+                        .is_some(),
                     "PG 该有「{}」分类",
                     CATEGORIES[cix].0
                 );
             }
-            assert!(
-                window.try_find("实体化视图").is_some(),
-                "PG 的功能区那两格都在"
-            );
+            assert!(window.try_find("实体化视图").is_some(), "PG 的功能区那两格都在");
             assert!(window.try_find("函数").is_some());
-            app.update(cx, |a, _| {
-                assert_eq!(a.cat_count_for(DbKind::PostgreSql), 5)
-            });
+            app.update(cx, |a, _| assert_eq!(a.cat_count_for(DbKind::PostgreSql), 5));
         })
         .unwrap();
     }
@@ -67619,8 +65912,8 @@ mod tool_view_tests {
     use super::*;
     use crate::ui_test_support::{isolate_store, open_app};
     use gpui_kit::TestAppContext;
-    use gpui_kit::test::TestQueryExt as _;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::TestQueryExt as _;
 
     // `use super::*` 会带进 gpui 的同名 test 宏，显式引回标准宏。
     use core::prelude::v1::test;
@@ -67650,10 +65943,7 @@ mod tool_view_tests {
             for label in ["编辑用户", "新建用户", "删除用户", "权限管理员"] {
                 assert!(window.try_find_by_label(label).is_some(), "缺「{label}」");
             }
-            assert!(
-                window.try_find_by_label("打开表").is_none(),
-                "对象动作条要让位"
-            );
+            assert!(window.try_find_by_label("打开表").is_none(), "对象动作条要让位");
             assert!(window.try_find(("tool-row", 0usize)).is_some(), "清单有行");
             window.click(("tool-row", 1usize), cx);
             window.click(("tab-objects", home), cx);
@@ -67905,11 +66195,7 @@ mod role_designer_tests {
             window.render_frame(cx);
         })
         .unwrap();
-        assert_eq!(
-            cx.windows().len(),
-            base_windows,
-            "灰按钮不响应：不该多出提示窗"
-        );
+        assert_eq!(cx.windows().len(), base_windows, "灰按钮不响应：不该多出提示窗");
         app.update(cx, |a, _| {
             assert!(a.opened.iter().all(|t| !t.role), "空选区不开页签")
         });
@@ -68236,10 +66522,7 @@ mod role_designer_tests {
                 px(33.),
                 "子页高与视图设计器同一量法"
             );
-            assert!(
-                window.try_find("rsql-copy").is_none(),
-                "没改动就不出复制按钮"
-            );
+            assert!(window.try_find("rsql-copy").is_none(), "没改动就不出复制按钮");
             assert!(
                 window.find("rsql").label().unwrap_or_default().is_empty(),
                 "干净时更改页正文为空"
@@ -68434,8 +66717,10 @@ mod ent_tests {
         tag: &'static str,
         conn_name: &'static str,
     ) -> (AnyWindowHandle, String) {
-        let (mut conn, path) =
-            sqlite_fixture(tag, &["CREATE TABLE one(a INTEGER PRIMARY KEY, note TEXT)"]);
+        let (mut conn, path) = sqlite_fixture(
+            tag,
+            &["CREATE TABLE one(a INTEGER PRIMARY KEY, note TEXT)"],
+        );
         conn.name = conn_name.into();
         let (handle, app) = open_app(cx);
         cx.update_window(handle, |_, window, cx| {
@@ -68520,9 +66805,8 @@ mod ent_tests {
         assert_coming_soon(cx, "数据字典...", 1);
     }
 
-    /// 数据页工具条补回的企业版按钮：仍是占位的那些逐个点到（顺带证明没被
-    /// 工具条挤掉），每个都弹自己的说明窗。AI 自动填充已接通真实窗口，
-    /// 单独在 ai_fill_toolbar_opens_window 里验。
+    /// 数据页工具条补回的 5 个企业版按钮：逐个点到（顺带证明没被工具条挤掉），
+    /// 每个都弹自己的说明窗。
     #[gpui_kit::test]
     fn data_page_ent_toolbar_opens_coming_soon(cx: &mut TestAppContext) {
         isolate_store("enttoolbar");
@@ -68530,6 +66814,7 @@ mod ent_tests {
         with_failure_dump(cx, handle, |cx| {
             let buttons = [
                 ("tp/profile", "表配置文件"),
+                ("tp/ai-fill", "AI 自动填充"),
                 ("tp/analysis", "数据分析"),
                 ("tp/gen", "数据生成"),
                 ("tp/mask", "数据脱敏"),
@@ -68548,27 +66833,6 @@ mod ent_tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// AI 自动填充按钮现在打开真实的 AI 窗口（不是说明窗）。
-    #[gpui_kit::test]
-    fn ai_fill_toolbar_opens_window(cx: &mut TestAppContext) {
-        isolate_store("aifilltb");
-        let (handle, path) = open_table_page(cx, "ai-fill-tb", "AI 填充工具条");
-        with_failure_dump(cx, handle, |cx| {
-            cx.update_window(handle, |_, window, cx| {
-                window.render_frame(cx);
-                assert!(
-                    window.try_find("tp/ai-fill").is_some(),
-                    "工具条缺 AI 自动填充"
-                );
-                window.click("tp/ai-fill", cx);
-            })
-            .unwrap();
-            assert_eq!(cx.windows().len(), 2, "AI 自动填充窗口已打开");
-        });
-        crate::sqlite_driver::close("AI 填充工具条");
-        let _ = std::fs::remove_file(&path);
-    }
-
     /// 数据页右下角两枚视图切换：网格视图恒选中（点了不开窗），表单视图是
     /// 企业版功能，点开弹点名「表单视图」的说明窗。
     #[gpui_kit::test]
@@ -68578,14 +66842,8 @@ mod ent_tests {
         with_failure_dump(cx, handle, |cx| {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(
-                    window.try_find("nav/grid").is_some(),
-                    "数据页缺网格视图开关"
-                );
-                assert!(
-                    window.try_find("nav/form").is_some(),
-                    "数据页缺表单视图开关"
-                );
+                assert!(window.try_find("nav/grid").is_some(), "数据页缺网格视图开关");
+                assert!(window.try_find("nav/form").is_some(), "数据页缺表单视图开关");
                 window.click("nav/grid", cx);
             })
             .unwrap();
@@ -68632,29 +66890,29 @@ mod ent_tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// 「通过 AI 新建表」功能未实现，入口已从动作条与右键菜单隐藏。
+    /// 对象面板动作条「通过 AI 新建表」的状态跟上下文走：没有选中的库 / 模式时
+    /// 和「新建表」同口径置灰（点了不弹说明窗），选中分类后才恢复可点。
     #[gpui_kit::test]
-    fn ai_new_table_entry_is_hidden(cx: &mut TestAppContext) {
+    fn ai_new_table_follows_context(cx: &mut TestAppContext) {
         isolate_store("entaictx");
         let (handle, app) = open_app(cx);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             app.update(cx, |a, _| a.sel = Act::Conn(0));
             window.render_frame(cx);
-            assert!(
-                window.try_find_by_label("通过 AI 新建表").is_none(),
-                "入口已隐藏"
-            );
-
-            app.update(cx, |a, _| a.sel = Act::Cat(0, 0, NO_SCHEMA, 0));
-            window.render_frame(cx);
-            assert!(
-                window.try_find_by_label("通过 AI 新建表").is_none(),
-                "选中分类后也不该出现"
-            );
+            assert!(window.try_find_by_label("通过 AI 新建表").is_some(), "入口还在");
+            window.click("act-ai", cx);
         })
         .unwrap();
-        assert_eq!(cx.windows().len(), 1, "隐藏的入口不该弹任何窗");
+        assert_eq!(cx.windows().len(), 1, "没有库 / 模式上下文时点它不该弹说明窗");
+
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |a, _| a.sel = Act::Cat(0, 0, NO_SCHEMA, 0));
+            window.render_frame(cx);
+            window.click("act-ai", cx);
+        })
+        .unwrap();
+        assert_coming_soon(cx, "通过 AI 新建表", 1);
     }
 
     /// 对话框标题栏的关闭按钮走组件库 danger 令牌：暗色默认是 red-400 底配
@@ -68665,9 +66923,7 @@ mod ent_tests {
         isolate_store("dangerhover");
         let (_handle, app) = open_app(cx);
         for dark in [true, false] {
-            app.update(cx, |_, cx| {
-                DaroApp::apply_palette(dark, &default_ui_font(), cx)
-            });
+            app.update(cx, |_, cx| DaroApp::apply_palette(dark, &default_ui_font(), cx));
             app.update(cx, |_, cx| {
                 let colors = Theme::global(cx).colors;
                 let ratio = contrast_ratio(colors.danger_foreground, colors.danger);
@@ -68772,7 +67028,10 @@ mod obj_rubber_tests {
             window.render_frame(cx);
             let r0 = row_bounds(window, 0);
             let r2 = row_bounds(window, 2);
-            let (top, bottom) = (r0.origin.y + px(2.), r2.origin.y + r2.size.height - px(2.));
+            let (top, bottom) = (
+                r0.origin.y + px(2.),
+                r2.origin.y + r2.size.height - px(2.),
+            );
             // 右缘 6px（滚动条占位内）
             let bar_x = r0.origin.x + r0.size.width - px(6.);
             window.drag(point(bar_x, top), point(bar_x, bottom), cx);
@@ -68861,6 +67120,7 @@ mod obj_rubber_tests {
             assert!(a.obj_multi.is_none());
         });
     }
+
 }
 
 /// 列很多的数据网格：横向滚动要有量、能滚到最右一列，水平滚动条要常显。
@@ -68870,9 +67130,9 @@ mod obj_rubber_tests {
 mod grid_hscroll_tests {
     use super::*;
     use crate::ui_test_support::{isolate_store, open_app};
-    use core::prelude::v1::test;
     use gpui_kit::TestAppContext;
     use gpui_kit::test::{TestEventExt as _, TestWindowExt};
+    use core::prelude::v1::test;
 
     /// 把当前数据页换成 16 列超宽表（每列都顶到自适应上限）。
     fn make_wide_grid(app: &Entity<DaroApp>, cx: &mut App) {
@@ -68888,7 +67148,11 @@ mod grid_hscroll_tests {
                 })
                 .collect();
             t.data = (0..4)
-                .map(|r| std::sync::Arc::new((0..16).map(|c| format!("r{r}c{c}")).collect()))
+                .map(|r| {
+                    std::sync::Arc::new(
+                        (0..16).map(|c| format!("r{r}c{c}")).collect(),
+                    )
+                })
                 .collect();
             t.baseline = t.data.clone();
             t.col_order.clear();
@@ -69095,29 +67359,13 @@ mod explain_tests {
         );
 
         let pg = mock::Connection::new(
-            "pg",
-            DbKind::PostgreSql,
-            "localhost",
-            5432,
-            "postgres",
-            "u",
-            "p",
-            "",
-            false,
+            "pg", DbKind::PostgreSql, "localhost", 5432, "postgres", "u", "p", "", false,
         );
         let pg = backend::Target::of(&pg, "postgres", "public").unwrap();
         assert_eq!(pg.explain_sql("SELECT 1"), "EXPLAIN SELECT 1");
 
         let my = mock::Connection::new(
-            "my",
-            DbKind::MySql,
-            "localhost",
-            3306,
-            "app",
-            "u",
-            "p",
-            "",
-            false,
+            "my", DbKind::MySql, "localhost", 3306, "app", "u", "p", "", false,
         );
         let my = backend::Target::of(&my, "app", "").unwrap();
         assert_eq!(my.explain_sql("SELECT 1"), "EXPLAIN SELECT 1");
@@ -69128,15 +67376,7 @@ mod explain_tests {
     #[test]
     fn mysql_target_logs_into_selected_database() {
         let conn = mock::Connection::new(
-            "my-pick",
-            DbKind::MySql,
-            "localhost",
-            3306,
-            "",
-            "u",
-            "p",
-            "",
-            false,
+            "my-pick", DbKind::MySql, "localhost", 3306, "", "u", "p", "", false,
         );
         match backend::Target::of(&conn, "bx11", "").unwrap() {
             backend::Target::MySql { db, params, .. } => {
@@ -69148,15 +67388,7 @@ mod explain_tests {
 
         // 下拉还没选库时仍沿用连接表单里的默认库
         let conn = mock::Connection::new(
-            "my-default",
-            DbKind::MySql,
-            "localhost",
-            3306,
-            "app",
-            "u",
-            "p",
-            "",
-            false,
+            "my-default", DbKind::MySql, "localhost", 3306, "app", "u", "p", "", false,
         );
         match backend::Target::of(&conn, "", "").unwrap() {
             backend::Target::MySql { params, .. } => assert_eq!(params.dbname, "app"),
@@ -69307,28 +67539,8 @@ mod explain_tests {
         let (handle, app) = open_app(cx);
         app.update(cx, |a, _| {
             a.conns = vec![
-                mock::Connection::new(
-                    "口令缺失",
-                    DbKind::MySql,
-                    "127.0.0.1",
-                    3306,
-                    "",
-                    "root",
-                    "",
-                    "",
-                    false,
-                ),
-                mock::Connection::new(
-                    "已存口令",
-                    DbKind::MySql,
-                    "127.0.0.1",
-                    3306,
-                    "",
-                    "root",
-                    "pw",
-                    "",
-                    false,
-                ),
+                mock::Connection::new("口令缺失", DbKind::MySql, "127.0.0.1", 3306, "", "root", "", "", false),
+                mock::Connection::new("已存口令", DbKind::MySql, "127.0.0.1", 3306, "", "root", "pw", "", false),
             ];
             a.groups.clear();
         });
@@ -69420,8 +67632,10 @@ mod explain_tests {
     fn view_preview_runs_body_and_fills_grid(cx: &mut TestAppContext) {
         isolate_store("viewprev");
         // 预览要落真库：conns[0] 是演示条目，这里换成只属于本测试的 SQLite 夹具
-        let (mut conn, path) =
-            crate::ui_test_support::sqlite_fixture("viewprev-seed", &["CREATE TABLE t(a INTEGER)"]);
+        let (mut conn, path) = crate::ui_test_support::sqlite_fixture(
+            "viewprev-seed",
+            &["CREATE TABLE t(a INTEGER)"],
+        );
         conn.name = "视图预览测试".to_string();
         let (handle, app) = open_app(cx);
         cx.update_window(handle, |_, window, cx| {
@@ -69517,7 +67731,7 @@ mod explain_tests {
                     outcome: QueryOutcome {
                         sql: "EXPLAIN SELECT id FROM menus".to_string(),
                         result: Some(vec![vec![
-                            "Seq Scan on menus  (cost=0.00..1.21 rows=21 width=97)".to_string(),
+                            "Seq Scan on menus  (cost=0.00..1.21 rows=21 width=97)".to_string()
                         ]]),
                         columns: vec![db_types::ColMeta::new("QUERY PLAN", "TEXT", false)],
                         message: None,
@@ -69550,20 +67764,18 @@ mod explain_tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             app.update(cx, |a, cx| {
-                a.conns = vec![
-                    mock::Connection::new(
-                        "视图规则测试",
-                        DbKind::PostgreSql,
-                        "localhost",
-                        5432,
-                        "postgres",
-                        "u",
-                        "p",
-                        "",
-                        false,
-                    )
-                    .as_demo(),
-                ];
+                a.conns = vec![mock::Connection::new(
+                    "视图规则测试",
+                    DbKind::PostgreSql,
+                    "localhost",
+                    5432,
+                    "postgres",
+                    "u",
+                    "p",
+                    "",
+                    false,
+                )
+                .as_demo()];
                 a.groups.clear();
                 a.sel = Act::Conn(0);
                 a.open_new_designer(Act::Obj(0, 0, NO_SCHEMA, 1, 0), window, cx);
@@ -69661,20 +67873,18 @@ mod explain_tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             app.update(cx, |a, cx| {
-                a.conns = vec![
-                    mock::Connection::new(
-                        "视图规则对照",
-                        DbKind::MySql,
-                        "localhost",
-                        3306,
-                        "app",
-                        "u",
-                        "p",
-                        "",
-                        false,
-                    )
-                    .as_demo(),
-                ];
+                a.conns = vec![mock::Connection::new(
+                    "视图规则对照",
+                    DbKind::MySql,
+                    "localhost",
+                    3306,
+                    "app",
+                    "u",
+                    "p",
+                    "",
+                    false,
+                )
+                .as_demo()];
                 a.groups.clear();
                 a.sel = Act::Conn(0);
                 a.open_new_designer(Act::Obj(0, 0, NO_SCHEMA, 1, 0), window, cx);
@@ -69701,20 +67911,18 @@ mod explain_tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             app.update(cx, |a, cx| {
-                a.conns = vec![
-                    mock::Connection::new(
-                        "视图高级测试",
-                        DbKind::PostgreSql,
-                        "localhost",
-                        5432,
-                        "postgres",
-                        "u",
-                        "p",
-                        "",
-                        false,
-                    )
-                    .as_demo(),
-                ];
+                a.conns = vec![mock::Connection::new(
+                    "视图高级测试",
+                    DbKind::PostgreSql,
+                    "localhost",
+                    5432,
+                    "postgres",
+                    "u",
+                    "p",
+                    "",
+                    false,
+                )
+                .as_demo()];
                 a.groups.clear();
                 a.sel = Act::Conn(0);
                 a.open_new_designer(Act::Obj(0, 0, NO_SCHEMA, 1, 0), window, cx);
@@ -69762,13 +67970,8 @@ mod explain_tests {
         // 高级页的开关最终走同一条预览链路：切到 SQL 预览仍能出正文（串本身见单元用例）
         cx.update_window(handle, |_, window, cx| {
             app.update(cx, |a, _| {
-                a.opened
-                    .last_mut()
-                    .unwrap()
-                    .dstate
-                    .as_mut()
-                    .unwrap()
-                    .view_body = "SELECT id FROM menus".to_string();
+                a.opened.last_mut().unwrap().dstate.as_mut().unwrap().view_body =
+                    "SELECT id FROM menus".to_string();
             });
             window.render_frame(cx);
             window.click("dsub/4", cx);
@@ -69787,20 +67990,18 @@ mod explain_tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             app.update(cx, |a, cx| {
-                a.conns = vec![
-                    mock::Connection::new(
-                        "视图高级对照",
-                        DbKind::MySql,
-                        "localhost",
-                        3306,
-                        "app",
-                        "u",
-                        "p",
-                        "",
-                        false,
-                    )
-                    .as_demo(),
-                ];
+                a.conns = vec![mock::Connection::new(
+                    "视图高级对照",
+                    DbKind::MySql,
+                    "localhost",
+                    3306,
+                    "app",
+                    "u",
+                    "p",
+                    "",
+                    false,
+                )
+                .as_demo()];
                 a.groups.clear();
                 a.sel = Act::Conn(0);
                 a.open_new_designer(Act::Obj(0, 0, NO_SCHEMA, 1, 0), window, cx);
@@ -69823,20 +68024,18 @@ mod explain_tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             app.update(cx, |a, cx| {
-                a.conns = vec![
-                    mock::Connection::new(
-                        "视图注释测试",
-                        DbKind::PostgreSql,
-                        "localhost",
-                        5432,
-                        "postgres",
-                        "u",
-                        "p",
-                        "",
-                        false,
-                    )
-                    .as_demo(),
-                ];
+                a.conns = vec![mock::Connection::new(
+                    "视图注释测试",
+                    DbKind::PostgreSql,
+                    "localhost",
+                    5432,
+                    "postgres",
+                    "u",
+                    "p",
+                    "",
+                    false,
+                )
+                .as_demo()];
                 a.groups.clear();
                 a.sel = Act::Conn(0);
                 a.open_new_designer(Act::Obj(0, 0, NO_SCHEMA, 1, 0), window, cx);
@@ -69889,20 +68088,18 @@ mod explain_tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             app.update(cx, |a, cx| {
-                a.conns = vec![
-                    mock::Connection::new(
-                        "视图SQL预览测试",
-                        DbKind::PostgreSql,
-                        "localhost",
-                        5432,
-                        "postgres",
-                        "u",
-                        "p",
-                        "",
-                        false,
-                    )
-                    .as_demo(),
-                ];
+                a.conns = vec![mock::Connection::new(
+                    "视图SQL预览测试",
+                    DbKind::PostgreSql,
+                    "localhost",
+                    5432,
+                    "postgres",
+                    "u",
+                    "p",
+                    "",
+                    false,
+                )
+                .as_demo()];
                 a.groups.clear();
                 a.sel = Act::Conn(0);
                 a.open_new_designer(Act::Obj(0, 0, NO_SCHEMA, 1, 0), window, cx);
@@ -69973,10 +68170,7 @@ mod explain_tests {
                 ),
                 "拖选跨空行取到的片段是 {picked:?}"
             );
-            assert!(
-                !picked.contains("ALTER TABLE"),
-                "选区止于拖拽终点：{picked:?}"
-            );
+            assert!(!picked.contains("ALTER TABLE"), "选区止于拖拽终点：{picked:?}");
         })
         .unwrap();
         // Ctrl+C 走全局复制动作：只读区拖选后已失焦，按键落到应用层
@@ -69995,6 +68189,7 @@ mod explain_tests {
             "Ctrl+C 复制选区：{clip:?}"
         );
     }
+
 }
 
 /// 用户实测报障：ribbon「新建查询」单击开两个页签；ribbon「表」开出表清单但
@@ -70004,8 +68199,8 @@ mod explain_tests {
 mod click_misroute_tests {
     use super::*;
     use crate::ui_test_support::{isolate_store, open_app};
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::TestAppContext;
 
     use core::prelude::v1::test;
 
@@ -70085,12 +68280,7 @@ mod click_misroute_tests {
 
             real_click(window, "新建查询", cx);
             app.update(cx, |a, _| {
-                assert_eq!(
-                    a.opened.len(),
-                    1,
-                    "单击新建查询只开一个，实际 {:?}",
-                    tab_dump(a)
-                );
+                assert_eq!(a.opened.len(), 1, "单击新建查询只开一个，实际 {:?}", tab_dump(a));
             });
             app.update(cx, |a, _| {
                 a.opened.clear();
@@ -70099,10 +68289,7 @@ mod click_misroute_tests {
             window.render_frame(cx);
 
             let row = format!("obj/0/0/{}/0/0~", NO_SCHEMA);
-            assert!(
-                window.try_find(rid(row.as_str())).is_some(),
-                "树里第一张表行在"
-            );
+            assert!(window.try_find(rid(row.as_str())).is_some(), "树里第一张表行在");
             real_click(window, &row, cx);
             app.update(cx, |a, _| {
                 assert!(
@@ -70113,12 +68300,7 @@ mod click_misroute_tests {
             });
             real_click(window, &row, cx);
             app.update(cx, |a, _| {
-                assert_eq!(
-                    a.opened.len(),
-                    1,
-                    "双击开一个数据页签，实际 {:?}",
-                    tab_dump(a)
-                );
+                assert_eq!(a.opened.len(), 1, "双击开一个数据页签，实际 {:?}", tab_dump(a));
                 assert!(!a.opened[0].query, "开的必须是数据页签不是查询");
                 assert_eq!(a.opened[0].cat, 0);
             });
@@ -70126,6 +68308,7 @@ mod click_misroute_tests {
         .unwrap();
     }
 }
+
 
 /// Access 只读驱动接入：拖入库文件建连、目录清单、整表物化页签与只读门禁。
 #[cfg(test)]
@@ -70185,10 +68368,7 @@ mod access_tests {
         let ix = app.update(cx, |a, _| {
             assert_eq!(a.conns.len(), 5, "演示夹具 4 条 + 拖入 1 条");
             let conn = a.conns.last().unwrap();
-            assert!(
-                matches!(conn.kind, DbKind::Access),
-                "拖入 accdb 应建 Access 连接"
-            );
+            assert!(matches!(conn.kind, DbKind::Access), "拖入 accdb 应建 Access 连接");
             assert_eq!(conn.name, stem, "连接名取文件名");
             assert_eq!(conn.database, path);
             assert!(conn.connected, "拖入即连上");
